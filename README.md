@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | [3d-viewer](plugins/3d-viewer) | `viewer-3d` | Opens STL, STEP, 3MF, OBJ, PLY, glTF, IGES and BREP models in a workspace tab, with bounding-box dimensions in mm |
 | [cross-daemon](plugins/cross-daemon) | `cross-daemon` | Lets agents on different Paseo daemons list, message, start and archive each other (copied from maxwell-01's plugin) |
+| [firstmate](plugins/firstmate) | `firstmate` | One first-mate agent that runs a crew in their own worktrees, with a live board (fork of gpambrozio/paseo-plugins @ edf41b2) |
 
 Plugins are trusted, unsandboxed code: their daemon side runs with your user's access on
 the daemon machine. Read a plugin's README and source before installing it.

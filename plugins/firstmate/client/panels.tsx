@@ -22,6 +22,7 @@ import { useMemo, useState } from "react";
 import { ScrollView, Text, View } from "react-native";
 
 import { askMate, type FleetCard } from "../shared/fleet";
+import { pluginVersionLabel } from "../shared/plugin-version";
 import { displaySettings } from "../shared/settings";
 import { captainMessage } from "./attachments";
 import { CrewCard } from "./card";
@@ -78,7 +79,9 @@ function PanelBody({
     return {
       screen: { flex: 1, backgroundColor: colors.surface0 },
       content: { padding: compact ? 12 : 16, gap: 10, paddingBottom: 24 },
+      titleRow: { flexDirection: "row" as const, alignItems: "baseline" as const, gap: 8 },
       title: { color: colors.foreground, fontSize: FONT_SIZE.subtitle, fontWeight: "600" as const },
+      version: { color: colors.foregroundMuted, fontSize: FONT_SIZE.small, fontWeight: "500" as const },
       muted: { color: colors.foregroundMuted, fontSize: FONT_SIZE.small, lineHeight: lineHeightFor(FONT_SIZE.small) },
       input: {
         color: colors.foreground,
@@ -132,9 +135,13 @@ function PanelBody({
   } else if (cards.length === 0) summary = "No FirstMate worker is running here.";
   else summary = cards.length === 1 ? "A FirstMate worker." : `${cards.length} FirstMate workers.`;
 
+  const versionLabel = pluginVersionLabel(data?.pluginVersion ?? "");
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content} automaticallyAdjustKeyboardInsets>
-      <Text style={styles.title}>FirstMate</Text>
+      <View style={styles.titleRow}>
+        <Text style={styles.title}>FirstMate</Text>
+        {versionLabel === "" ? null : <Text style={styles.version}>{versionLabel}</Text>}
+      </View>
       <Text style={styles.muted}>{summary}</Text>
       {cards.map((card) => {
         const agentId = card.agent?.id ?? null;

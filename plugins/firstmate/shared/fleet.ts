@@ -227,6 +227,11 @@ export const FleetSchema = z.object({
   charterOutdated: z.boolean(),
   /** Things worth a line on the board: an unreadable backlog, a failed agent listing. */
   warnings: z.array(z.string()),
+  /**
+   * This plugin's `package.json` version, read on the daemon. Empty when that
+   * file could not be read; the header then omits the label.
+   */
+  pluginVersion: z.string(),
 });
 export type Fleet = z.infer<typeof FleetSchema>;
 

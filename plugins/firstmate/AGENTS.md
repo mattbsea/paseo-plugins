@@ -46,7 +46,9 @@ compile time. This file covers only what is specific to `firstmate`.
 | `server/data-dir.ts`          | `$PASEO_HOME/plugin-data/firstmate/`, and moving the plugin's files out of `plugins/`.     |
 | `server/serialize.ts`         | Runs the config update and each home file's save one at a time, per file.                  |
 | `server/host-types.ts`        | Paseo types projected out of `@getpaseo/plugin`; see the root AGENTS.md.                    |
-| `client/fleet.tsx`            | The screen: header, banners, chat/board split, compact tabs, the shared fleet query.       |
+| `client/fleet.tsx`            | The screen: header, banners, chat/board split, compact tabs, the shared fleet query. The header's version is `pluginVersion` on that query. |
+| `shared/plugin-version.ts`    | `v` plus the version string the daemon read from `package.json`. Pure.                      |
+| `server/plugin-version.ts`    | Reads `package.json`'s `version`. Beside the source in tests; `paseo plugin ls` once compiled. |
 | `client/screen.ts`            | The screen's id, and the count of working and idle crewmates on its sidebar row. Pure.     |
 | `client/sidebar.tsx`          | The sidebar item: the FirstMate row and its badge.                                         |
 | `client/chat.tsx`             | The first mate's conversation, folded to the words, and the composer.                      |

@@ -7,6 +7,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Every version
 as `@gpambrozio/paseo-firstmate` and tagged here, so a version is something to install and a line to
 read before you move.
 
+## [0.5.0-fork.1]
+
+Fork of upstream 0.5.0 (`edf41b2`). The plugin id and `$PASEO_HOME/plugin-data/firstmate/` are unchanged.
+
+### Added
+
+- The FirstMate title on the board and on the workspace and agent panels shows this plugin's version, read from `package.json` on the daemon (for example `v0.5.0-fork.1`).
+
 ## [0.5.0] — 2026-11-20
 
 **Requires Paseo 0.16.** This version does not load on Paseo 0.15 or older; stay on 0.4.2 until you

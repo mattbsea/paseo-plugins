@@ -35,6 +35,7 @@ import {
   type Suggestion,
 } from "../shared/fleet";
 import { displaySettings, type DisplaySettings } from "../shared/settings";
+import { pluginVersionLabel } from "../shared/plugin-version";
 import { Board } from "./board";
 import { FilesView, type FilesRequest } from "./files";
 import { MateChat } from "./chat";
@@ -225,6 +226,7 @@ export function FleetSurface({ theme, layout, navigation }: PluginScreenProps) {
       },
       headerRow: { flexDirection: "row" as const, alignItems: "center" as const, gap: 8, flexWrap: "wrap" as const },
       title: { color: colors.foreground, fontSize: compact ? FONT_SIZE.heading : FONT_SIZE.display, fontWeight: "600" as const },
+      version: { color: colors.foregroundMuted, fontSize: FONT_SIZE.small, fontWeight: "500" as const },
       spacer: { flex: 1 },
       meta: { color: colors.foregroundMuted, fontSize: FONT_SIZE.small },
       banners: { paddingHorizontal: compact ? 12 : 16, paddingTop: 8, gap: 6 },
@@ -440,11 +442,13 @@ export function FleetSurface({ theme, layout, navigation }: PluginScreenProps) {
     banners.push(<Banner key={warning} theme={theme} tone="warning" text={warning} />);
   }
 
+  const versionLabel = pluginVersionLabel(data?.pluginVersion ?? "");
   const header = (
     <View style={styles.header}>
       <View style={styles.headerRow}>
         <Icon name="Ship" size={compact ? 16 : 18} color={theme.colors.foreground} />
         <Text style={styles.title}>FirstMate</Text>
+        {versionLabel === "" ? null : <Text style={styles.version}>{versionLabel}</Text>}
         {mate === null ? null : (
           <Chip theme={theme} text={`First mate · ${agentStatusLabel(mate)}`} color={agentStatusTone(theme, mate)} />
         )}

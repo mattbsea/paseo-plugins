@@ -24,6 +24,7 @@ import {
 import { resolveHome } from "./config";
 import { parseCrewReport, reportUrl } from "./crew-report";
 import { readCharterState } from "./charter-file";
+import { readPluginVersion } from "./plugin-version";
 import { isHomeReady, readBacklog, readProjects, readSuggestions } from "./home";
 import type { AgentListOptions, PaseoAgent, PaseoApi, TimelineItem } from "./host-types";
 
@@ -310,6 +311,10 @@ export async function loadFleet(
       return [];
     }),
   ]);
+  const pluginVersion = await readPluginVersion().catch((error: unknown) => {
+    warnings.push(`The plugin version could not be read: ${describe(error)}`);
+    return "";
+  });
 
   reports.retain(new Set(crewAgents.map((agent) => agent.id)));
   const crew = await Promise.all(
@@ -336,5 +341,6 @@ export async function loadFleet(
     // A home nobody has launched in has no charter of the captain's to be out of date.
     charterOutdated: homeReady && charter !== null && charter.outdated,
     warnings,
+    pluginVersion,
   };
 }

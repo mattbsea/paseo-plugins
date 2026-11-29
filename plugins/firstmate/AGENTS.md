@@ -52,6 +52,7 @@ compile time. This file covers only what is specific to `firstmate`.
 | `client/screen.ts`            | The screen's id, and the count of working and idle crewmates on its sidebar row. Pure.     |
 | `client/sidebar.tsx`          | The sidebar item: the FirstMate row and its badge.                                         |
 | `client/chat.tsx`             | The first mate's conversation, folded to the words, and the composer.                      |
+| `docs/firstmate-voice-feasibility.md` | Why the composer has no dictation or voice-mode control (Paseo 0.18.1 does not expose either). |
 | `client/draft.ts`, `attachments.ts` | The unsent message and what is attached to it, kept on `globalThis` across reloads.  |
 | `shared/files.ts`, `server/files.ts` | The home as files: list, read, write — confined to the home, saved against the version opened. |
 | `client/files.tsx`            | The Files view: the home's folders, a text editor, a Markdown preview.                     |

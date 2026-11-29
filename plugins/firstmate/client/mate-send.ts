@@ -1,6 +1,6 @@
 /**
- * Sending the captain's words to the first mate. The chat's Send, Bearings
- * and Ahoy, and a suggestion's button all go through here, so they share one
+ * Sending the captain's words to the first mate. The chat's Send, Bearings,
+ * Ahoy and Parley, and a suggestion's button all go through here, so they share one
  * message in flight at a time per first mate, and a failure is reported the
  * same way whichever sent it. What the first mate does with a message that
  * arrives mid-turn is the daemon's (`server/send.ts`); what the captain sees

@@ -30,6 +30,7 @@ import { useFollowEnd } from "./follow-end";
 import { isSendKey, type WebKeyPressEvent } from "./keys";
 import { MateControls } from "./mate-controls";
 import { useMateSender } from "./mate-send";
+import { PARLEY_LABEL, PARLEY_TOOLTIP, sendParley } from "./parley";
 import { Markdown } from "./markdown";
 import { PermissionCard, usePendingRequests } from "./permission-card";
 import { transcriptRows, type TranscriptRow } from "./transcript-rows";
@@ -308,6 +309,11 @@ export function MateChat({
     if (sendMateCommand(command)) follow.pin();
   }
 
+  /** Parley: the same send as typed words, with the prompt from `./parley` and the draft left alone. */
+  function askParley(): void {
+    if (sendParley(send)) follow.pin();
+  }
+
   function openLink(url: string): void {
     void openExternalUrl(url).catch((caught: unknown) => toast.error(errorText(caught)));
   }
@@ -432,6 +438,15 @@ export function MateChat({
               theme={theme}
               disabled={sending}
               onPress={() => sendCommand("ahoy")}
+            />
+            <IconButton
+              icon="MessageCircleQuestion"
+              label={PARLEY_LABEL}
+              tooltip={PARLEY_TOOLTIP}
+              showLabel
+              theme={theme}
+              disabled={sending}
+              onPress={askParley}
             />
             <MateControls
               theme={theme}

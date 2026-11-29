@@ -15,6 +15,7 @@ Fork of upstream 0.5.0 (`edf41b2`). The plugin id and `$PASEO_HOME/plugin-data/f
 
 - The FirstMate title on the board and on the workspace and agent panels shows this plugin's version, read from `package.json` on the daemon (for example `v0.5.0-fork.1`).
 - Dictation and voice mode stay off the composer. Paseo 0.18.1 does not expose them to plugins; see `docs/firstmate-voice-feasibility.md`.
+- **Parley**, beside Bearings and Ahoy, sends a fixed prompt through the same path as a typed message, asking the first mate to put the open questions now.
 
 ## [0.5.0] — 2026-11-20
 

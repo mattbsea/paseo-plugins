@@ -51,7 +51,8 @@ compile time. This file covers only what is specific to `firstmate`.
 | `server/plugin-version.ts`    | Reads `package.json`'s `version`. Beside the source in tests; `paseo plugin ls` once compiled. |
 | `client/screen.ts`            | The screen's id, and the count of working and idle crewmates on its sidebar row. Pure.     |
 | `client/sidebar.tsx`          | The sidebar item: the FirstMate row and its badge.                                         |
-| `client/chat.tsx`             | The first mate's conversation, folded to the words, and the composer.                      |
+| `client/chat.tsx`             | The first mate's conversation, folded to the words, and the composer. Parley sits with Bearings and Ahoy. |
+| `client/parley.ts`            | The Parley prompt, sent like a typed message. The draft is not touched.                    |
 | `docs/firstmate-voice-feasibility.md` | Why the composer has no dictation or voice-mode control (Paseo 0.18.1 does not expose either). |
 | `client/draft.ts`, `attachments.ts` | The unsent message and what is attached to it, kept on `globalThis` across reloads.  |
 | `shared/files.ts`, `server/files.ts` | The home as files: list, read, write — confined to the home, saved against the version opened. |
@@ -68,7 +69,7 @@ compile time. This file covers only what is specific to `firstmate`.
 | `client/suggestion-removals.ts` | Which suggestions have a removal on its way, by label and prompt. Pure.                  |
 | `client/suggestion-fold.ts`   | Whether a folded suggestion card cuts its text, measured against an invisible twin. Pure. |
 | `client/watches.tsx`          | The Watches card: each watch's schedule, last run and output, and its on/off switch.       |
-| `client/mate-send.ts`         | Sending to the first mate — Send, Bearings, Ahoy, a suggestion — one message at a time.    |
+| `client/mate-send.ts`         | Sending to the first mate — Send, Bearings, Ahoy, Parley, a suggestion — one message at a time. |
 | `client/crewmate.tsx`         | Watch: one crewmate's card beside its live transcript, in the board's place.               |
 | `client/activity-rows.ts`     | Timeline entries → Watch rows, machinery kept: reasoning, tool detail, the latest plan. Pure. |
 | `client/mate-controls.tsx`    | The context meter, Compact and Restart (with its confirmation), at the end of the chat's buttons. |
@@ -193,7 +194,9 @@ drop out of the first mate's view. Agents get `PASEO_CLI`, `PASEO_HOME` and thei
 
 ## The templates
 
-**No text the plugin writes into the home, or says to the first mate, lives in code.** `templates/`
+**No text the plugin writes into the home, or says to the first mate, lives in code.** Parley is
+the exception: its prompt is the constant `PARLEY_PROMPT` in `client/parley.ts`, because the button
+sends it the way Send sends typed words (`firstmate.mate.ask`), not as a daemon template. `templates/`
 holds, in three places:
 
 - **The home's files**, laid out as they land there — `AGENTS.md`, `icon.svg`, `data/captain.md` and the

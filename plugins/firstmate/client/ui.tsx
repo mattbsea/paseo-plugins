@@ -5,7 +5,7 @@
  */
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/react-native";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
 import { FONT_SIZE, lineHeightFor } from "./type-scale";
 
@@ -13,6 +13,12 @@ import { FONT_SIZE, lineHeightFor } from "./type-scale";
 export const MONOSPACE = Platform.select({ ios: "Menlo", default: "monospace" });
 
 export type Tone = "default" | "accent" | "danger";
+
+/**
+ * Wide enough for a short sentence on two lines. An absolutely positioned
+ * view is measured against its parent, the button, and would wrap to that.
+ */
+const TIP_WIDTH = 220;
 
 export function IconButton({
   icon,
@@ -22,6 +28,7 @@ export function IconButton({
   tone = "default",
   disabled = false,
   showLabel = false,
+  tooltip,
 }: {
   icon: string;
   label: string;
@@ -31,7 +38,10 @@ export function IconButton({
   disabled?: boolean;
   /** Draws the label beside the icon; otherwise it is only the accessibility label. */
   showLabel?: boolean;
+  /** Shown while the pointer is over the button, and read as the accessibility label. */
+  tooltip?: string;
 }) {
+  const [tipOpen, setTipOpen] = useState(false);
   const colors = theme.colors;
   const color =
     tone === "accent" ? colors.accentForeground : tone === "danger" ? colors.statusDanger : colors.foreground;
@@ -52,20 +62,41 @@ export function IconButton({
         maxWidth: "100%" as const,
       },
       label: { color, fontSize: FONT_SIZE.small, fontWeight: "500" as const, flexShrink: 1 },
+      tip: {
+        position: "absolute" as const,
+        bottom: 34,
+        left: 0,
+        width: TIP_WIDTH,
+        zIndex: 20,
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: colors.border,
+        backgroundColor: colors.surface2,
+      },
+      tipText: { color: colors.foreground, fontSize: FONT_SIZE.small, fontWeight: "500" as const },
     }),
     [colors, tone, disabled, showLabel, color],
   );
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={label}
+      accessibilityLabel={tooltip ?? label}
       accessibilityState={{ disabled }}
       disabled={disabled}
       onPress={onPress}
+      onHoverIn={tooltip === undefined ? undefined : () => setTipOpen(true)}
+      onHoverOut={tooltip === undefined ? undefined : () => setTipOpen(false)}
       style={styles.button}
     >
       <Icon name={icon} size={14} color={color} />
       {showLabel ? <Text style={styles.label}>{label}</Text> : null}
+      {tooltip !== undefined && tipOpen ? (
+        <View style={styles.tip} pointerEvents="none">
+          <Text style={styles.tipText}>{tooltip}</Text>
+        </View>
+      ) : null}
     </Pressable>
   );
 }

@@ -216,7 +216,7 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
         <SettingsSection title="Chat">
           <SettingsSwitch
             label="Use Paseo's composer"
-            hint="The first mate's chat is Paseo's own: its microphone and voice mode, attachments and slash commands. Needs a Paseo that offers it; the plugin's chat stays otherwise."
+            hint="Paseo's own chat and composer (mic and voice mode expected; not yet tried on iOS). Needs a Paseo that offers it; the plugin's chat stays otherwise."
             value={display.status === "ready" && display.values.usePaseoComposer}
             disabled={display.status !== "ready"}
             onValueChange={(value) => {

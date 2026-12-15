@@ -2,7 +2,7 @@
  * The first mate's conversation as Paseo draws it: the host's `AgentChat`, with
  * its message list and its composer — the mic, voice mode, attachments,
  * slash commands and @files that Paseo's own agent tab has, on every platform
- * the host supports them on, the iOS app included. The plugin adds only what
+ * the host supports them on (expected on iOS, not yet tried). The plugin adds only what
  * sits above it: Bearings, Ahoy, Parley and the first mate's controls.
  * Chosen in the settings (`usePaseoComposer`); `MateChat` is the default.
  */

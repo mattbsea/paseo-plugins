@@ -22,10 +22,13 @@ import { showsParleyPill } from "./host-composer";
 import { useMateSender } from "./mate-send";
 import { PARLEY_LABEL, PARLEY_TOOLTIP, sendParley } from "./parley";
 
-export function ParleyPill({ agentId, ...rest }: PluginComposerPillItemProps) {
+/** Whether this host exports `ComposerPill`, which the pill is drawn with; an older Paseo gives `undefined`. */
+export const hostHasComposerPill = typeof ComposerPill === "function" || typeof ComposerPill === "object";
+
+export function ParleyPill({ agentId }: PluginComposerPillItemProps) {
   const display = useSettings(displaySettings);
   if (display.status !== "ready" || !display.values.usePaseoComposer) return null;
-  return <ParleyPillForMate agentId={agentId} pollSeconds={display.values.pollSeconds} {...rest} />;
+  return <ParleyPillForMate agentId={agentId} pollSeconds={display.values.pollSeconds} />;
 }
 
 export function ParleyPillForMate({ agentId, pollSeconds }: { agentId: string; pollSeconds: number }) {

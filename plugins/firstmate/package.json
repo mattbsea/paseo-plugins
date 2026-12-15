@@ -1,6 +1,6 @@
 {
   "name": "@gpambrozio/paseo-firstmate",
-  "version": "0.5.0-fork.1",
+  "version": "0.5.0-fork.2",
   "description": "Paseo plugin: talk to one first mate agent that runs a crew of Paseo agents in their own worktrees, with a live board of the crew",
   "license": "MIT",
   "homepage": "https://github.com/gpambrozio/paseo-plugins/tree/main/firstmate",
@@ -19,7 +19,8 @@
     "shared/",
     "templates/",
     "CHANGELOG.md",
-    "!**/*.test.ts"
+    "!**/*.test.ts",
+    "!**/*.test.tsx"
   ],
   "publishConfig": {
     "access": "public",
@@ -30,16 +31,18 @@
     "test": "vitest run --passWithNoTests"
   },
   "devDependencies": {
-    "@getpaseo/client": "0.16.0",
-    "@getpaseo/plugin": "0.16.0",
-    "@getpaseo/protocol": "0.16.0",
+    "@getpaseo/client": "0.21.1",
+    "@getpaseo/plugin": "0.21.1",
+    "@getpaseo/protocol": "0.21.1",
     "@tanstack/react-query": "^5.103.2",
     "@types/node": "^26.5.0",
     "@types/react": "~19.2.0",
+    "@types/react-test-renderer": "^19.3.1",
     "react": "19.1.0",
     "react-native": "0.81.5",
+    "react-test-renderer": "19.1.0",
     "typescript": "^7.0.2",
     "vitest": "^5.0.0",
-    "zod": "^4.5.4"
+    "zod": "4.4.3"
   }
 }

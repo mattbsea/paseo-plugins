@@ -28,6 +28,11 @@ export const displaySettings = defineSettings({
     chatCollapsed: z.boolean().default(false),
     boardCollapsed: z.boolean().default(false),
     pollSeconds: z.number().int().min(1).max(120).default(5),
+    /**
+     * Show the first mate's conversation with Paseo's own agent chat and composer (mic, voice mode,
+     * attachments) instead of this plugin's chat. Off until the captain has tried it.
+     */
+    usePaseoComposer: z.boolean().default(false),
   }),
 });
 

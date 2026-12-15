@@ -16,6 +16,7 @@ import {
   SettingsRow,
   SettingsSection,
   SettingsSelect,
+  SettingsSwitch,
 } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -209,6 +210,20 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
                 })
                 .catch((caught: unknown) => toast.error(errorText(caught)))
                 .finally(() => setBusy(false));
+            }}
+          />
+        </SettingsSection>
+        <SettingsSection title="Chat">
+          <SettingsSwitch
+            label="Use Paseo's composer"
+            hint="The first mate's chat is Paseo's own: its microphone and voice mode, attachments and slash commands. Needs a Paseo that offers it; the plugin's chat stays otherwise."
+            value={display.status === "ready" && display.values.usePaseoComposer}
+            disabled={display.status !== "ready"}
+            onValueChange={(value) => {
+              if (display.status !== "ready") return;
+              void display.save({ ...display.values, usePaseoComposer: value }, display.revision).then((ok) => {
+                if (!ok) toast.error(display.saveError ?? "The setting was not saved.");
+              });
             }}
           />
         </SettingsSection>

@@ -7,12 +7,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Every version
 as `@gpambrozio/paseo-firstmate` and tagged here, so a version is something to install and a line to
 read before you move.
 
-## [0.5.0-fork.3]
+## [0.5.0-fork.2]
 
 ### Added
 
-- **"Use Paseo's composer"** (Settings › Plugins › FirstMate › Chat), **off by default**. On, the chat pane shows the first mate in Paseo's own `AgentChat`: Paseo's message list and composer, with the host's microphone dictation, voice mode, attachments, slash commands and @files, wherever Paseo draws them (the iOS app included). Bearings, Ahoy, Parley and the context meter, Compact and Restart stay above it. Off, nothing changes. A Paseo that does not export `AgentChat` keeps the plugin's chat whatever the setting says.
+- **"Use Paseo's composer"** (Settings › Plugins › FirstMate › Chat), **off by default**. On, the chat pane shows the first mate in Paseo's own `AgentChat`: Paseo's message list and composer, which in Paseo's own tabs carry the microphone dictation, voice mode, attachments and slash commands. The mic and voice mode inside this pane are **expected, not yet tried on iOS** (or anywhere). Bearings, Ahoy, Parley and the context meter, Compact and Restart stay above it. Off, nothing changes. A Paseo that does not export `AgentChat` keeps the plugin's chat whatever the setting says.
 - With the setting on, Parley is also a pill above the composer in the first mate's own agent tab (`addComposerPillItem`; Paseo 0.21+).
+- **A different send rule with the setting on.** This plugin sends with `activeTurnBehavior: "steer"` (`server/send.ts`), so a message never cuts the first mate off mid-turn. Typing in Paseo's composer uses Paseo's own interrupt/queue behaviour instead.
+- On iOS the pane pads itself by the keyboard's overlap, as the plugin's own chat does. If Paseo's composer already lifts itself you will see a double gap; say so and the padding goes.
 - With the setting on you lose the plugin's own transcript rendering (collapsed tool runs, home-file links), its draft and attachment handling, and its inline question/permission card in this pane: Paseo's tab does those its own way. See `docs/firstmate-voice-feasibility.md`.
 
 ### Changed

@@ -93,9 +93,14 @@ of Bearings, Ahoy, Parley and `MateControls`, in place of `MateChat`, when the d
 the host exports the component (`usesHostChat`). That is the only way a plugin gets Paseo's mic and voice
 mode, because dictation is inside the host `MessageInput` and no API returns its text. What `MateChat` does
 that the host's chat replaces: the folded transcript, home-file links, the plugin's attach/paste/drop,
-`drafts`/`pendingAttachments`, `PermissionCard`. `AgentChat` takes only `agentId`, `composer` and `testID`:
-no slots, pills or footer of ours inside it. Parley is also `addComposerPillItem` (`client/parley-pill.tsx`)
-for the first mate's own tab. Keep `MateChat` the default until the captain says otherwise.
+`drafts`/`pendingAttachments`, `PermissionCard`. `AgentChat` takes only `agentId`, `hostId`, `composer` and `testID`:
+no slots, pills or footer of ours inside it, and the embed draws **no** `addComposerPillItem` pills (the
+host reserves its pill track for the pane surface only), so our Parley button stays in `HostMateChat`'s row.
+Parley is also a pill (`client/parley-pill.tsx`) for the first mate's own *real* agent tab; it is layered so
+that with the setting off, or on another agent's tab, no fleet poll or sender is built. Sends differ: ours use
+`activeTurnBehavior: "steer"` (`server/send.ts`), the host composer uses Paseo's interrupt/queue. `HostMateChat`
+pads itself by `useKeyboardOverlap` (read-only evidence says the embed does not shift for the keyboard; if the
+captain sees a double gap on iOS, remove it). Keep `MateChat` the default until the captain says otherwise.
 
 ## The plugin never dispatches a crewmate
 

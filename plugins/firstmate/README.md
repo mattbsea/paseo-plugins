@@ -68,10 +68,12 @@ charter, the records it starts with, the home's icon — is in `templates/`, as 
 - **Parley**, beside Bearings and Ahoy, asks the first mate to go through every open question and
   pending decision and put them to you now. It sends a fixed prompt; it does not use or clear the draft.
 - **Use Paseo's composer** (Settings › Plugins › FirstMate, off by default) swaps the chat pane for
-  Paseo's own conversation and composer, so you get Paseo's microphone dictation and voice mode,
-  attachments and slash commands wherever Paseo has them, the iOS app included. Bearings, Ahoy,
-  Parley and the first mate's controls stay above it. You lose this plugin's own transcript view and
-  draft handling in that pane; turn it off to get them back. Needs Paseo 0.21 or later.
+  Paseo's own conversation and composer, which in Paseo's own tabs have the microphone dictation, voice
+  mode, attachments and slash commands. The mic inside FirstMate is expected to work, including on iOS,
+  but has not been tried yet. Bearings, Ahoy, Parley and the first mate's controls stay above it. You lose
+  this plugin's own transcript view and draft handling in that pane, and a message typed there follows
+  Paseo's interrupt/queue rule instead of this plugin's never-cut-in "steer"; turn the setting off to get
+  them back. Needs Paseo 0.21 or later.
 - The chat in the panel — Enter sends and Shift+Enter starts a new line, as in Paseo — or open the
   first mate in Paseo for the whole session, every tool call and its output. The chat follows new
   messages while you are at the bottom; scroll up to read, and the round button at the bottom brings

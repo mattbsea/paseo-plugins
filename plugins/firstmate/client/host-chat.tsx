@@ -8,9 +8,11 @@
  */
 import type { PluginTheme } from "@getpaseo/plugin";
 import { AgentChat } from "@getpaseo/plugin/client/ui";
+import { useRef } from "react";
 import { View } from "react-native";
 
 import type { AgentSummary } from "../shared/fleet";
+import { useKeyboardOverlap } from "./keyboard";
 import { MateControls } from "./mate-controls";
 import { useMateSender } from "./mate-send";
 import { PARLEY_LABEL, PARLEY_TOOLTIP, sendParley } from "./parley";
@@ -33,10 +35,17 @@ export function HostMateChat({
 }) {
   const { sending, send, command } = useMateSender(mate.id);
   const timeline = useAgentTimeline(mate.id, `${mate.updatedAt}:${mate.pendingPermissions}`);
+  /**
+   * A plugin surface is not resized for the on-screen keyboard (see `./keyboard`), and the host's embedded
+   * composer sits in its own view, so on iOS it would end up under the keyboard: pad the pane by the overlap.
+   * Zero on the web renderer and wherever the window itself shrinks.
+   */
+  const pane = useRef<View>(null);
+  const keyboard = useKeyboardOverlap(pane);
   const status = timeline.agent?.status ?? mate.status;
   const usage = timeline.agent?.lastUsage;
   return (
-    <View style={{ flex: 1, minHeight: 0 }}>
+    <View ref={pane} style={{ flex: 1, minHeight: 0, paddingBottom: keyboard }}>
       <View
         style={{
           flexDirection: "row",

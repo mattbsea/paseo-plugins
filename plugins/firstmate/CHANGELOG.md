@@ -7,6 +7,18 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Every version
 as `@gpambrozio/paseo-firstmate` and tagged here, so a version is something to install and a line to
 read before you move.
 
+## [0.5.0-fork.3]
+
+### Added
+
+- **"Use Paseo's composer"** (Settings › Plugins › FirstMate › Chat), **off by default**. On, the chat pane shows the first mate in Paseo's own `AgentChat`: Paseo's message list and composer, with the host's microphone dictation, voice mode, attachments, slash commands and @files, wherever Paseo draws them (the iOS app included). Bearings, Ahoy, Parley and the context meter, Compact and Restart stay above it. Off, nothing changes. A Paseo that does not export `AgentChat` keeps the plugin's chat whatever the setting says.
+- With the setting on, Parley is also a pill above the composer in the first mate's own agent tab (`addComposerPillItem`; Paseo 0.21+).
+- With the setting on you lose the plugin's own transcript rendering (collapsed tool runs, home-file links), its draft and attachment handling, and its inline question/permission card in this pane: Paseo's tab does those its own way. See `docs/firstmate-voice-feasibility.md`.
+
+### Changed
+
+- Development dependencies are `@getpaseo/plugin`, `client`, `protocol` 0.21.1 (for `AgentChat` and the pill types) and `zod` 4.4.3, which that plugin version pins. The plugin still requires Paseo 0.16.
+
 ## [0.5.0-fork.1]
 
 Fork of upstream 0.5.0 (`edf41b2`). The plugin id and `$PASEO_HOME/plugin-data/firstmate/` are unchanged.

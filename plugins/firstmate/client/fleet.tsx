@@ -39,6 +39,8 @@ import { pluginVersionLabel } from "../shared/plugin-version";
 import { Board } from "./board";
 import { FilesView, type FilesRequest } from "./files";
 import { MateChat } from "./chat";
+import { HostMateChat, hostHasAgentChat } from "./host-chat";
+import { usesHostChat } from "./host-composer";
 import { captainMessage } from "./attachments";
 import { CrewmateView } from "./crewmate";
 import { agentStatusLabel, agentStatusTone, groupCards, orderedColumns, revealFilesPatch, shortPath } from "./format";
@@ -554,7 +556,9 @@ export function FleetSurface({ theme, layout, navigation }: PluginScreenProps) {
       onReorder={(next: ColumnId[]) => save({ columnOrder: next })}
     />
   );
-  const chat = (
+  const chat = usesHostChat(values.usePaseoComposer, hostHasAgentChat) ? (
+    <HostMateChat key={mate.id} mate={mate} theme={theme} compact={compact} onChanged={refresh} />
+  ) : (
     <MateChat
       key={mate.id}
       mate={mate}

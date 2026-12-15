@@ -9,6 +9,8 @@ read before you move.
 
 ## [0.5.0-fork.2]
 
+_Follow-up cleanups after review: wording of the iOS claims and the keyboard evidence, the Parley pill is registered only where `ComposerPill` exists, and a test for the keyboard padding._
+
 ### Added
 
 - **"Use Paseo's composer"** (Settings › Plugins › FirstMate › Chat), **off by default**. On, the chat pane shows the first mate in Paseo's own `AgentChat`: Paseo's message list and composer, which in Paseo's own tabs carry the microphone dictation, voice mode, attachments and slash commands. The mic and voice mode inside this pane are **expected, not yet tried on iOS** (or anywhere). Bearings, Ahoy, Parley and the context meter, Compact and Restart stay above it. Off, nothing changes. A Paseo that does not export `AgentChat` keeps the plugin's chat whatever the setting says.

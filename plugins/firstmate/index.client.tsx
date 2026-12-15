@@ -3,7 +3,7 @@ import type { PluginClientContext, PluginWorkspaceCommandContext } from "@getpas
 
 import { FleetSurface, bindSettingsOpener } from "./client/fleet";
 import { AgentPanel, WorkspacePanel } from "./client/panels";
-import { ParleyPill } from "./client/parley-pill";
+import { ParleyPill, hostHasComposerPill } from "./client/parley-pill";
 import { FLEET_SCREEN_ID } from "./client/screen";
 import { SettingsScreen } from "./client/settings-screen";
 import { FleetSidebarItem } from "./client/sidebar";
@@ -38,7 +38,7 @@ export default function contribute(client: PluginClientContext) {
   client.addSettingsScreen({ id: "firstmate", title: "FirstMate", icon: "Ship", Component: SettingsScreen });
 
   // Parley in the host composer of the first mate's own tab; absent on a Paseo older than 0.21.
-  if (typeof client.addComposerPillItem === "function") {
+  if (typeof client.addComposerPillItem === "function" && hostHasComposerPill) {
     client.addComposerPillItem({ id: "parley", title: "Parley", Component: ParleyPill });
   }
 

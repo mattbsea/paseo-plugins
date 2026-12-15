@@ -53,7 +53,8 @@ compile time. This file covers only what is specific to `firstmate`.
 | `client/sidebar.tsx`          | The sidebar item: the FirstMate row and its badge.                                         |
 | `client/chat.tsx`             | The first mate's conversation, folded to the words, and the composer. Parley sits with Bearings and Ahoy. |
 | `client/parley.ts`            | The Parley prompt, sent like a typed message. The draft is not touched.                    |
-| `docs/firstmate-voice-feasibility.md` | Why the composer has no dictation or voice-mode control (Paseo 0.18.1 does not expose either). |
+| `client/host-chat.tsx`, `host-composer.ts`, `parley-pill.tsx` | The opt-in host composer: `AgentChat` under our quick row, its gate and the Parley pill. |
+| `docs/firstmate-voice-feasibility.md` | Why the plugin's composer has no dictation or voice-mode control, and what the host composer route gives and costs (Paseo 0.21.1). |
 | `client/draft.ts`, `attachments.ts` | The unsent message and what is attached to it, kept on `globalThis` across reloads.  |
 | `shared/files.ts`, `server/files.ts` | The home as files: list, read, write — confined to the home, saved against the version opened. |
 | `client/files.tsx`            | The Files view: the home's folders, a text editor, a Markdown preview.                     |
@@ -84,6 +85,17 @@ compile time. This file covers only what is specific to `firstmate`.
 | `client/type-scale.ts`        | Every font size, by role, at Paseo's default sizes; the one file to change when the theme carries Paseo's font setting. |
 | `client/option-picker.tsx`    | A copy of `herald`'s searchable picker, for the model lists.                               |
 | `client/web.ts`, `resize-handle.tsx` | The chat/board split's drag (a copy of `github-board`'s); the chat's file picker, paste and drop. |
+
+## Paseo's composer instead of ours (`usePaseoComposer`, off by default)
+
+`client/host-chat.tsx` renders the host's `AgentChat` (from `@getpaseo/plugin/client/ui`, 0.21+) under a row
+of Bearings, Ahoy, Parley and `MateControls`, in place of `MateChat`, when the display setting is on **and**
+the host exports the component (`usesHostChat`). That is the only way a plugin gets Paseo's mic and voice
+mode, because dictation is inside the host `MessageInput` and no API returns its text. What `MateChat` does
+that the host's chat replaces: the folded transcript, home-file links, the plugin's attach/paste/drop,
+`drafts`/`pendingAttachments`, `PermissionCard`. `AgentChat` takes only `agentId`, `composer` and `testID`:
+no slots, pills or footer of ours inside it. Parley is also `addComposerPillItem` (`client/parley-pill.tsx`)
+for the first mate's own tab. Keep `MateChat` the default until the captain says otherwise.
 
 ## The plugin never dispatches a crewmate
 

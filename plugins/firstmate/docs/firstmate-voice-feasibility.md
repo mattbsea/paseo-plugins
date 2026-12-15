@@ -89,3 +89,36 @@ Tradeoffs:
 ## Decision
 
 Recommend option 3. This fork does not add a microphone button or a voice-mode button. Option 1 works without a new host API and is not the same feature: dictation on web only, a different recogniser, and no voice mode. Option 2 is the API to ask for, and it does not exist in 0.18.1.
+
+## 0.21.1 and the iOS app: the host composer inside FirstMate
+
+Everything above was checked on 0.18.1 and still holds for a plugin's **own** input: no API returns Paseo's dictation as text (re-checked on 0.21.1: the `@getpaseo/plugin` and `@getpaseo/client` public types have none, `DaemonClient` is internal-only, `paseo speech` is a stub, the daemon's HTTP routes have no transcription). New fact from the captain: on iOS the mic works in Paseo's own chat windows, and he wants that in FirstMate. A plugin cannot call it, but it can **mount the host's chat**.
+
+### 1. What `AgentChat` is, with evidence
+
+`@getpaseo/plugin/client/ui` exports `AgentChat` ("an agent's conversation as its tab shows it, with a composer, and without the tab's chrome. Fills its parent. Undefined in apps older than this API"), in the 0.21.1 `.d.ts` and in the bundle.
+
+- **Props**: `agentId` (required), `hostId` (defaults to the plugin's host), `composer` (`false` for none, or `{ controls: "all" | "none", placeholder }`), `testID`. No header, footer, pill, slot or callback props.
+- **Renders**: the agent tab's message list and the real `MessageInput` composer, bound to that agent id.
+- **Mic and voice**: the default composer passes `inputMode: "chat"`, and `resolveComposerInputMode("chat")` has `showAttachments`, `showVoice`, `showAutocomplete` (slash commands, @files), `showAgentControls` and `showUsage` all true. `controls: "none"` is `"message"`, all false: no mic, no voice button. So dictation **and** voice mode come with the default.
+- **iOS**: not tested. Read-only evidence: the bundle is one Expo / React Native codebase (`@getpaseo/expo-two-way-audio` and `expo-audio` in its dependencies; the platform split for audio capture is inside the host's `useDictationAudioSource`), and `AgentChat` and `MessageInput` are shared modules, not web-only. The iOS binary is not on this host, so "the mic shows inside a plugin-mounted `AgentChat` on iOS" is an inference.
+- **Inside FirstMate's own layout**: yes. It is an ordinary component that fills its parent, so the header, board and our quick row can surround it, as `HostMateChat` does.
+- **Extras**: none inside it. They come from the host's extension points: `addComposerPillItem` (a pill above an agent's composer, given `agentId`), `addComposerItem`, `addAttachmentSource`, `addSlashCommand`, `addChatFooterItem`.
+
+### 2. FirstMate's chat on `AgentChat`: kept, changed, lost
+
+- **Kept, outside the host chat**: Bearings, Ahoy, Parley and the context meter / Compact / Restart as a row above it; their send routing in `mate-send.ts` (`firstmate.mate.ask` / `command`); the board, suggestions, cards and Watch.
+- **Changed**: Parley also appears as a pill in the first mate's own agent tab. Typing in the host composer goes to Paseo's agent send, not `firstmate.mate.ask`; the steer relay is for board steers, so nothing depends on chat going through it.
+- **Lost in that pane**: `chat.tsx`'s transcript (tool runs folded, home-file links via `firstmate.files.find`), the plugin's `TextInput` and Enter-sends rule, attach/paste/drop with its size rules, the `drafts` and `pendingAttachments` stores, and `PermissionCard` (the host shows its own question and permission UI). Card `(actions: …)` buttons and ready-for-review lines are board cards and suggestions, not chat rows, so they are unaffected.
+
+### 3. The cheapest route
+
+An **Open** button already exists on the board (`navigation.openAgent({ agentId })` from the screen's `navigation` prop, undefined on hosts without it). It is supported, and lands in the normal agent tab with the host composer, mic included. `addComposerPillItem` (0.21+) puts Parley in that tab's composer for the first mate's agent id only. Done, behind the setting below.
+
+### What is implemented
+
+Setting **Use Paseo's composer** (Settings › Plugins › FirstMate › Chat), off by default: the chat pane shows `HostMateChat` instead of `MateChat`, and the Parley pill is active. A host without `AgentChat` ignores the setting.
+
+### Verified, and not
+
+Tests (`client/host-composer.test.ts`): the gate, the pill's visibility, the setting's default. Typecheck and the suite pass against the 0.21.1 types. **Not run**: the app on iOS or anywhere; whether `AgentChat` mounts and shows the mic inside a plugin screen; what a plugin does on a host older than 0.21 that lacks the export or `addComposerPillItem` (both are guarded, untested); the pill's look.

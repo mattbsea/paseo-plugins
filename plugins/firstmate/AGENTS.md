@@ -53,7 +53,9 @@ compile time. This file covers only what is specific to `firstmate`.
 | `client/sidebar.tsx`          | The sidebar item: the FirstMate row and its badge.                                         |
 | `client/chat.tsx`             | The first mate's conversation, folded to the words, and the composer. Parley sits with Bearings and Ahoy. |
 | `client/parley.ts`            | The Parley prompt, sent like a typed message. The draft is not touched.                    |
-| `docs/firstmate-voice-feasibility.md` | Why the composer has no dictation or voice-mode control (Paseo 0.18.1 does not expose either). |
+| `client/dictation.ts`         | Dictation's pure parts: the phase reducer, reading a recogniser's results, inserting at the caret, error messages, the platform gate. |
+| `client/use-dictation.ts`, `dictation-button.tsx` | The hook that owns the recogniser session and the mic disc. The recogniser itself is in `web.ts` (`startSpeechRecognition`, `canDictate`). |
+| `docs/firstmate-voice-feasibility.md` | Why dictation is the browser's recogniser, web only, and why there is no Paseo-speech or voice-mode control (checked on Paseo 0.21.1). |
 | `client/draft.ts`, `attachments.ts` | The unsent message and what is attached to it, kept on `globalThis` across reloads.  |
 | `shared/files.ts`, `server/files.ts` | The home as files: list, read, write — confined to the home, saved against the version opened. |
 | `client/files.tsx`            | The Files view: the home's folders, a text editor, a Markdown preview.                     |
@@ -84,6 +86,24 @@ compile time. This file covers only what is specific to `firstmate`.
 | `client/type-scale.ts`        | Every font size, by role, at Paseo's default sizes; the one file to change when the theme carries Paseo's font setting. |
 | `client/option-picker.tsx`    | A copy of `herald`'s searchable picker, for the model lists.                               |
 | `client/web.ts`, `resize-handle.tsx` | The chat/board split's drag (a copy of `github-board`'s); the chat's file picker, paste and drop. |
+
+## Dictation is the browser's, not Paseo's
+
+The composer's mic uses `SpeechRecognition` through `client/web.ts`, because **a plugin has no way to reach
+Paseo's dictation** (0.21.1: no SDK method, no RPC, no host component that returns text; the host's
+`AgentChat` embeds the host composer with its mic but replaces this chat). The daemon's own speech
+provider is the local Parakeet model, in-process, with no HTTP route. Do not add one by speaking the
+daemon's session protocol or `daemon-session.ts`'s raw channel.
+
+- **Platform gate: `canDictate`** (web, a recogniser, not Electron). A hidden button, not a dead one. In the
+  desktop app the API exists but fails with `network`, so `isEmbeddedBrowser` keeps it out (it checks `window.paseoDesktop`, which Paseo's own bundle uses, and Electron's user agent).
+- **Audio never reaches this plugin.** The browser owns the microphone; we hold no `MediaStream`, record nothing,
+  log nothing. `abort()` (cancel, unmount, switching first mate) releases it. Chrome/Edge stream audio to
+  their vendor while recognising: keep that in the README and the feasibility doc.
+- **The transcript goes in at the caret** of the draft as it is when recognition ends (`drafts.get`), through
+  `insertAtCaret`; never sent. The caret is `onSelectionChange`'s last value, `null` meaning the end.
+- Changing any of this: the state machine and insertion are tested in `client/dictation.test.ts`; the hook and
+  button are not, because they need a recogniser and a microphone — check them by hand in a browser.
 
 ## The plugin never dispatches a crewmate
 

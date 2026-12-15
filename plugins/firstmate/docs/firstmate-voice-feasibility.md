@@ -1,91 +1,67 @@
 # Dictation and voice mode
 
-Checked against Paseo 0.18.1, the app at `/data/paseo-app/0.18.1`. The FirstMate composer does not draw a microphone or a voice-mode button. Paseo does not give a plugin a way to use either one.
+Re-checked against **Paseo 0.21.1** (the app at `/data/paseo-app/0.21.1`; `@getpaseo/plugin`, `@getpaseo/client`, `@getpaseo/server` all 0.21.1). The earlier note, written against 0.18.1, said a plugin cannot do dictation. That is still true of Paseo's own dictation. Since 0.21.1, FirstMate's composer has a mic button anyway, built on the browser's speech recogniser, on the web renderer only.
 
-## What the host composer does
+## Answer: is there a plugin dictation API on 0.21.1?
 
-Paseo's own agent composer lives in the web UI bundle
+**No.** None of these gives a plugin Paseo's dictation, as text, into its own input:
 
-`@getpaseo/server/dist/server/web-ui/_expo/static/js/web/index-06aa0827552e2b1968fecd09318adea0.js`
+- **`@getpaseo/plugin` public `.d.ts`** (client, server, `ui`, `composer`, `rpc`, `contracts`): a search for dictation, speech, voice, microphone, transcribe finds nothing relevant. `PluginClientContext.playAudio` plays a base64 clip; it does not capture. `PluginComposer` (`setPrompt`, `insertText`, `focus`, attachments, model controls) has no speech method, and it belongs to Paseo's composer, not to a plugin's own `TextInput`.
+- **`@getpaseo/client` public `index.d.ts`**: the speech methods (`startDictationStream`, `sendDictationStreamChunk`, `finishDictationStream` → `{ dictationId, text }`, `cancelDictationStream`, `setVoiceMode`, `sendVoiceAudioChunk`) are on `DaemonClient`, which `package.json` exports only as `./internal/daemon-client` and `./internal/daemon-client-core`. A plugin is not handed an instance.
+- **A plugin RPC**: plugin RPCs call the plugin's own server. There is no host RPC for speech.
+- **A host component**: one exists, and it is the closest thing. `@getpaseo/plugin/client/ui` exports **`AgentChat`** (an agent's conversation with Paseo's composer, "undefined in apps older than this API"). In the 0.21.1 bundle, `AgentChat` renders `MessageInput` with `inputMode: "chat"`, whose `resolveComposerInputMode` has `showVoice: true`: the host's mic and voice-mode buttons, with the host's dictation. With `composer: { controls: "none" }` the mode is `"message"`, `showVoice: false`: no mic. So a plugin can get Paseo's dictation only by **replacing FirstMate's chat** (its transcript rows, Bearings, Ahoy, Parley, attachments through `firstmate.mate.ask`, draft persistence) with the host's conversation view. It does not return a transcript to a plugin's own input. Not done: it would drop what the plugin's chat is for.
+- **The `paseo` CLI**: `paseo speech` is still an empty stub.
+- **The daemon's HTTP surface**: `/api/health`, `/api/status`, `/api/files/download`, `/api/terminal-activity`. No transcription endpoint. Speech goes only over the WebSocket session protocol, which is the private channel this plugin must not speak (`server/daemon-session.ts` writes one raw session message, `clear_agent_attention`; the notes there call it a protocol, not an interface).
 
-(`MessageInput`). It is not exported to plugins. On the right of the input, before Send, it draws two controls. The disc size for both is `TOOLBAR_DISC_SIZE`, which is `bySizing({ touch: 36, pointer: 28 })`, with a full corner radius. Pressed opacity is 0.7 (`discPressed`). Disabled opacity is 0.5 (`buttonDisabled`).
+## What the host composer does (0.21.1)
 
-**Dictation** is one button, and once voice mode is already on for this agent that same button mutes it.
+`MessageInput` in the web UI bundle (`.../web-ui/_expo/static/js/web/index-a647f506….js`). On the right, before Send: the dictation/voice button, then a trailing disc.
 
-- Idle glyph: Lucide `Mic`. While realtime voice is muted: `MicOff`. The glyph is muted, and `foreground` on hover (`toolbarGlyphTone`).
-- While dictating: a disc filled with `colors.destructive`, and a white filled Lucide `Square` (`voiceButtonRecordingDisc`).
-- Accessibility label: `Start dictation`, or `Stop dictation` while dictating. While realtime voice is on for this agent: `Mute Voice mode` or `Unmute Voice mode`.
-- Tooltip: `Dictation`. While realtime voice is on: `Mute voice` or `Unmute voice`.
-- Press runs one of three things (`Te` in that bundle): realtime voice toggles mute, an in-progress dictation cancels, otherwise dictation starts.
-- While dictating, `DictationOverlay` shows volume, a timer, cancel, accept, accept-and-send, and an `isProcessing` state.
+- Disc: `TOOLBAR_DISC_SIZE` = `bySizing({ touch: 36, pointer: 28 })`, full radius, pressed opacity 0.7, disabled 0.5.
+- Dictation: Lucide `Mic` (muted; `foreground` on hover); while dictating a `colors.destructive` disc with a white filled `Square`. Labels `Start dictation` / `Stop dictation`; tooltip `Dictation`. While dictating, `DictationOverlay` shows volume, a timer, cancel, accept, accept-and-send, and a processing state.
+- Voice mode: Lucide `AudioLines` on a `surface3` disc, label `Enable Voice mode`, tooltip `Voice mode`; calls the app-internal `voice.startVoice(serverId, agentId)`.
+- The host's `useDictation` takes the app's `DaemonClient`, so it streams audio chunks to the daemon (`startDictationStream` … `finishDictationStream`) and gets text back.
 
-**Voice mode** is a separate button.
+## What the `features.dictation` config controls
 
-- Glyph: Lucide `AudioLines`, on a disc whose background is `colors.surface3` (`voiceModeDisc`).
-- While `isVoiceSwitching`: a white `LoadingSpinner` at size `small`, in place of the glyph.
-- Accessibility label: `Enable Voice mode`. Tooltip: `Voice mode`.
-- Press calls `voice.startVoice(serverId, agentId)` from the app-internal voice hook. If the agent is running, the toast is `Interrupt the agent before starting voice mode`.
-- The button is disabled when the client is disconnected or a switch is already in progress.
+`~/.paseo/config.json` → `features.dictation`, read by the daemon's `speech-config-resolver` (values from `PASEO_DICTATION_*` environment variables win over the file). Schema (`persisted-config`): `enabled`; `stt.provider` (`"local"` or `"openai"`); `stt.model`; `stt.language`; for `openai`, a key and model. Dictation is **on by default**. Provider defaults to **`local`**. On this host the section holds only `{ "enabled": true }` (and `features.voiceMode.enabled: true`): no provider, model or language is set, so dictation uses the local provider's default model, which is a sherpa-onnx Parakeet model (`models/local-speech/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8`) running **inside the daemon process**. No key is configured in the file and none is in the plugin's environment. These settings are the daemon's and say nothing a plugin can call.
 
-## What a plugin can call
+## So: what is implemented
 
-`@getpaseo/plugin` in this Paseo has no dictation, voice, or speech API. A search of its `*.d.ts` and of `@getpaseo/client`'s public `index.d.ts` finds none of those words.
+Option (a), a plugin dictation API, does not exist. Option (b) needs a transcriber a plugin may reach: the configured one is an in-process local model with no HTTP route, and the OpenAI alternative is not what is configured (and would mean reading the daemon's key). The daemon's WebSocket speech protocol is off limits. So the fallback is used:
 
-- `PluginComposer` (`@getpaseo/plugin/dist/client/composer.d.ts`) is the prompt, this plugin's attachments, and the agent model controls: `setPrompt`, `insertText`, `focus`, attachments, provider, model, mode, thinking, options, metadata. No microphone and no voice session.
-- `addComposerItem` renders a plugin component in **Paseo's** composer (an agent tab, a draft, or New workspace). It does not sit in FirstMate's own input, and the `PluginComposer` it receives still has no speech methods.
-- `PluginClientContext.playAudio` plays a base64 audio file on this client and resolves when playback ends. It does not capture speech.
-- `PaseoApi` covers hosts, terminals, workspaces, projects, agents, providers, and config.
-- The speech methods are on the internal `DaemonClient` (`@getpaseo/client/dist/daemon-client.d.ts`), which the app holds and a plugin does not:
+**The browser's Web Speech API (`SpeechRecognition` / `webkitSpeechRecognition`), web renderer only.** Files: `client/dictation.ts` (pure), `client/use-dictation.ts`, `client/dictation-button.tsx`, and `startSpeechRecognition` / `canDictate` in `client/web.ts`.
 
-  `setVoiceMode(enabled, agentId?)`, `sendVoiceAudioChunk`, `startDictationStream(dictationId, format)`, `sendDictationStreamChunk`, `finishDictationStream` (resolves to `{ dictationId, text }`), `cancelDictationStream`.
+What it is not: Paseo's dictation. A different recogniser, with a different model, language handling and accuracy, and no `features.dictation` setting reaches it. Language is the browser's (`navigator.language`).
 
-- `paseo speech` is an empty stub. `createSpeechCommand` in `@getpaseo/cli/dist/commands/speech/index.js` returns `new Command("speech").description("Speech commands")` and registers no subcommands.
+### What works where
 
-FirstMate's chat is its own `TextInput` (`client/chat.tsx`). Composer pills and attachment sources contribute to Paseo's composer, which this screen does not use. That is the same gap the attachments section of `AGENTS.md` describes.
+| Platform | Button | Why |
+| --- | --- | --- |
+| Web in Chrome, Edge | Yes | `webkitSpeechRecognition`. The browser sends the audio to its vendor's speech service (Google for Chrome, Microsoft for Edge) while recognising. Needs HTTPS or localhost and microphone permission. |
+| Web in Safari (macOS, iOS PWA) | Yes, if the browser exposes `webkitSpeechRecognition` | Apple's recogniser; unverified here. |
+| Web in Firefox | No (hidden) | No `SpeechRecognition`. |
+| **Desktop app** | **No (hidden)** | The desktop app is Electron (`window.paseoDesktop`, `isElectronRuntime` in the bundle). Electron's `SpeechRecognition` exists but has no speech backend (no Google API key), so starting it fails with `network`. The gate hides the button there on `window.paseoDesktop` or an `Electron/` user agent. **Not checked in the real desktop app** (no microphone and no Electron on this host); this rests on Electron's known behaviour. |
+| iOS and Android apps | No (hidden) | React Native shells: no recogniser a plugin may import, and `canDictate` requires `Platform.OS === "web"`. |
 
-## What is missing
+On the desktop app the captain gets no mic from this plugin. The honest fix there is Paseo exposing speech to plugins (below).
 
-A plugin cannot start dictation, receive a transcript into its own input, or start and stop voice mode. There is no client method, no plugin RPC, no host component to reuse, and no extension point aimed at a plugin's composer.
+### Behaviour and limits
 
-`server/daemon-session.ts` can write one raw session message (`clear_agent_attention`) on the plugin process's IPC channel. That channel is not the app client's voice socket, and the plugin's own notes call it the protocol, not an interface. Streaming microphone audio or owning a voice session through it would be a private protocol client.
+- Press: start. Press again: stop, the words are inserted at the caret (over a selection; at the end if the box was never focused), never sent. "Cancel dictation" beside the disc while busy discards everything. Silence ends it on its own and inserts what was heard.
+- The microphone is released by the browser when recognition ends. The plugin aborts it on cancel, error, unmount and a change of first mate. It holds no `MediaStream`, records no audio, and writes and logs none.
+- Errors (no permission, no microphone, no speech service, network, no speech heard) show in red under the box.
+- No chunking or format selection exists: the recogniser takes the microphone itself, so the plugin never sees audio. (Those would only belong to a MediaRecorder design, which has nowhere to send the audio.)
+- Accept-and-send is out of scope. So is **voice mode**: there is no `AudioLines` button, because voice mode is a daemon session on the app client (`setVoiceMode`) that plugins cannot start.
 
-## Options
-
-### 1. Browser Web Speech API inside the plugin webview
-
-`client/web.ts` already gates browser-only behaviour on `Platform.OS === "web"`. `SpeechRecognition` could write into the draft on desktop web.
-
-Tradeoffs:
-
-- Web only. The native iOS and Android shells have no speech picker a plugin may import, the same reason the attach button is omitted there.
-- It is the browser's speech-to-text, not Paseo's dictation stream (`startDictationStream` and the daemon's model).
-- It does not implement voice mode: no daemon voice session, no spoken replies, no barge-in, no mute.
-- The buttons would look similar and behave differently.
-
-### 2. A host RPC that forwards to the app session's speech service
-
-The app client already speaks `setVoiceMode` and the dictation stream methods on its `DaemonClient`. A plugin call could ask that client to dictate into a plugin input, or to start voice mode for an agent id.
-
-Tradeoffs:
-
-- Needs a new host API. The plugin server cannot see the microphone, and the plugin view cannot see the app's `DaemonClient`.
-- Dictation has to land in FirstMate's `TextInput`, which the host does not own, so the API has to return text rather than only fill Paseo's composer.
-- Voice mode is a session on the app client (audio in, spoken replies, the interrupt rule). Forwarding it means the host runs that session for an agent id the plugin names, and reports switching, muted, and off.
-- Until that exists, calling those methods from the plugin process on the raw IPC channel is the unsupported path above.
-
-### 3. An upstream extension point
+## What would make Paseo's own dictation possible
 
 Ask Paseo for one of:
 
-- A client API a plugin composer can call: start and stop dictation with the transcript delivered as text, and start and stop voice mode for an agent id, with the same busy, recording, and error states the host buttons use.
-- Or a host component, with the host's icons and discs, that a plugin mounts beside its own input and that targets a given agent.
+1. A client API on the plugin context: `startDictation()` → handle with `stop()` / `cancel()` resolving to `{ text }`, using the app's `DaemonClient`, and states for recording and processing. Then this button would call it, on every platform, with the captain's configured provider.
+2. A host component, `<DictationButton onTranscript>`, that a plugin mounts beside its own input.
+3. An option on `AgentChat`'s composer to render only the mic (`controls: "message"` plus voice), or `AgentChat` accepting a transcript callback.
 
-Tradeoffs:
+## Verification status
 
-- Nothing ships in this plugin until Paseo adds it.
-- It is the only option that can match both the look and the service: Paseo's speech model, voice mode, and the native apps.
-- `addComposerItem` is the wrong shape. It extends Paseo's composer, not a plugin screen's input.
-
-## Decision
-
-Recommend option 3. This fork does not add a microphone button or a voice-mode button. Option 1 works without a new host API and is not the same feature: dictation on web only, a different recogniser, and no voice mode. Option 2 is the API to ask for, and it does not exist in 0.18.1.
+Verified by tests (`client/dictation.test.ts`): the phase reducer, reading result lists, insertion at the caret, error text, the platform gate, disc size and labels. Verified by reading: the host's composer and `AgentChat` bundle code, the config schema, the SDK types. **Not verified** (no microphone, no browser session on this host): the recogniser's real behaviour, the mic disc's rendering, the tooltip, the Electron claim, Safari.

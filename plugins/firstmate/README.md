@@ -67,6 +67,11 @@ charter, the records it starts with, the home's icon — is in `templates/`, as 
 
 - **Parley**, beside Bearings and Ahoy, asks the first mate to go through every open question and
   pending decision and put them to you now. It sends a fixed prompt; it does not use or clear the draft.
+- **Dictation**, the mic above Send: press it, speak, press again, and the words land in the box
+  at the caret — nothing is sent. It is the browser's own speech recogniser (Chrome, Edge, Safari;
+  Chrome and Edge send the audio to their vendor's speech service), so it appears only in a browser:
+  not in the desktop app, Firefox, or the iOS and Android apps. Paseo's own dictation is not available
+  to plugins; see `docs/firstmate-voice-feasibility.md`.
 - The chat in the panel — Enter sends and Shift+Enter starts a new line, as in Paseo — or open the
   first mate in Paseo for the whole session, every tool call and its output. The chat follows new
   messages while you are at the bottom; scroll up to read, and the round button at the bottom brings

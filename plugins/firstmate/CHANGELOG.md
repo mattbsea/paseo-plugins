@@ -7,6 +7,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Every version
 as `@gpambrozio/paseo-firstmate` and tagged here, so a version is something to install and a line to
 read before you move.
 
+## [0.5.0-fork.2]
+
+### Added
+
+- **A mic button in the chat's composer, on the web renderer.** It sits above Send, drawn as Paseo's own: a 28-point disc (36 under a finger), Lucide Mic; while recording a disc in the danger colour with a white square, labelled "Stop dictation"; a spinner while the browser finishes; "Cancel dictation" beside it while busy. The words are inserted at the caret (over a selection, at the end if the box was never focused) and never sent. Errors — no microphone permission, no speech service, no network — show under the box.
+- It uses the **browser's** speech recogniser (`SpeechRecognition`), not Paseo's dictation: Paseo 0.21.1 gives plugins no dictation API, and its configured speech provider (the local Parakeet model in the daemon) has no route a plugin may use. The button is hidden in the desktop app (Electron has no speech service behind the API), in Firefox, and on iOS and Android, rather than shown dead. See `docs/firstmate-voice-feasibility.md`.
+- No voice-mode (AudioLines) button; that stays out of scope.
+
 ## [0.5.0-fork.1]
 
 Fork of upstream 0.5.0 (`edf41b2`). The plugin id and `$PASEO_HOME/plugin-data/firstmate/` are unchanged.

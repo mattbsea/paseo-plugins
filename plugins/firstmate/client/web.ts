@@ -12,6 +12,7 @@
 import { Platform } from "react-native";
 
 import { rasterImageType } from "../shared/attachments";
+import { canDictateHere, isEmbeddedBrowser, readResults, type ResultListLike } from "./dictation";
 
 /** Only what this module reads off the web globals; the DOM library stays off. */
 interface WebGlobals {
@@ -290,4 +291,126 @@ export function receiveFiles(
   ];
   listeners.forEach(([type, listener]) => element.addEventListener?.(type, listener));
   return () => listeners.forEach(([type, listener]) => element.removeEventListener?.(type, listener));
+}
+
+/** What a `SpeechRecognition` result event carries, as far as dictation reads it. */
+interface WebSpeechEvent {
+  results: ResultListLike;
+}
+
+interface WebSpeechErrorEvent {
+  error?: string;
+}
+
+/** The browser's recogniser: Chrome and Safari have it, Firefox does not, and a browser may prefix it `webkit`. */
+interface WebRecogniser {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((event: WebSpeechEvent) => void) | null;
+  onerror: ((event: WebSpeechErrorEvent) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+  abort(): void;
+}
+
+type WebRecogniserConstructor = new () => WebRecogniser;
+
+interface WebSpeechGlobals {
+  SpeechRecognition?: WebRecogniserConstructor;
+  webkitSpeechRecognition?: WebRecogniserConstructor;
+  navigator?: { userAgent?: string; language?: string };
+  /** Defined by the desktop app's preload script; Paseo's bundle detects the app by it. */
+  paseoDesktop?: unknown;
+  matchMedia?: (query: string) => { matches: boolean };
+}
+
+function recogniserConstructor(): WebRecogniserConstructor | null {
+  if (Platform.OS !== "web") return null;
+  const web = globalThis as WebSpeechGlobals;
+  return web.SpeechRecognition ?? web.webkitSpeechRecognition ?? null;
+}
+
+/**
+ * Whether the mic button is drawn at all. Web only, with a recogniser, and not
+ * the desktop app's embedded browser (see `canDictateHere`): a button that can
+ * only fail is left out. Native has no recogniser a plugin may import.
+ */
+export const canDictate = canDictateHere({
+  web: Platform.OS === "web",
+  hasRecogniser: recogniserConstructor() !== null,
+  embeddedBrowser: isEmbeddedBrowser(
+    (globalThis as WebSpeechGlobals).navigator?.userAgent ?? "",
+    (globalThis as WebSpeechGlobals).paseoDesktop,
+  ),
+});
+
+/** A touch screen is the primary pointer: the mic disc is 36 there, 28 under a mouse. */
+export function hasCoarsePointer(): boolean {
+  if (Platform.OS !== "web") return true;
+  return (globalThis as WebSpeechGlobals).matchMedia?.("(pointer: coarse)").matches === true;
+}
+
+export interface SpeechHandlers {
+  /** Words heard and not yet settled. */
+  onInterim(text: string): void;
+  /** The recogniser stopped, for whatever reason, with every word it settled. Called once. */
+  onEnd(transcript: string): void;
+  /** The recogniser's error code. `onEnd` follows. */
+  onError(code: string): void;
+}
+
+export interface SpeechSession {
+  /** Finish what was heard; `onEnd` follows with it. */
+  stop(): void;
+  /** Throw it away; `onEnd` is not called. */
+  abort(): void;
+}
+
+/**
+ * Starts the browser's recogniser on the microphone and returns the handle
+ * that ends it, or `null` where there is none. The browser owns the
+ * microphone and releases it when the recogniser ends or is aborted; this
+ * plugin never holds a `MediaStream`, records audio, or writes it anywhere.
+ * (Chrome streams the audio to its speech service while recognising; see
+ * `docs/firstmate-voice-feasibility.md`.)
+ */
+export function startSpeechRecognition(handlers: SpeechHandlers): SpeechSession | null {
+  const Recogniser = recogniserConstructor();
+  if (Recogniser === null) return null;
+  const recogniser = new Recogniser();
+  recogniser.continuous = true;
+  recogniser.interimResults = true;
+  recogniser.lang = (globalThis as WebSpeechGlobals).navigator?.language ?? "en-US";
+  let settled = "";
+  let finished = false;
+  recogniser.onresult = (event) => {
+    const heard = readResults(event.results);
+    settled = heard.final;
+    handlers.onInterim(heard.interim);
+  };
+  recogniser.onerror = (event) => handlers.onError(event.error ?? "unknown");
+  recogniser.onend = () => {
+    if (finished) return;
+    finished = true;
+    handlers.onEnd(settled);
+  };
+  try {
+    recogniser.start();
+  } catch {
+    // Starting twice, or from a page the browser does not allow it on.
+    handlers.onError("service-not-allowed");
+    return null;
+  }
+  return {
+    stop: () => recogniser.stop(),
+    abort: () => {
+      finished = true;
+      recogniser.onresult = null;
+      recogniser.onerror = null;
+      recogniser.onend = null;
+      recogniser.abort();
+    },
+  };
 }

@@ -22,6 +22,8 @@ import {
   restoreFailed,
   type PendingAttachment,
 } from "./attachments";
+import { DictationButton } from "./dictation-button";
+import { caretAfterInsert, insertAtCaret, isDictationActive, type Selection } from "./dictation";
 import { drafts } from "./draft";
 import { prepareDraftSend } from "./draft-send";
 import { useChatDraftPersistence } from "./chat-drafts";
@@ -37,7 +39,8 @@ import { transcriptRows, type TranscriptRow } from "./transcript-rows";
 import { IconButton, JumpToEnd, MONOSPACE, Spinner, errorText } from "./ui";
 import { useKeyboardOverlap } from "./keyboard";
 import { useAgentTimeline } from "./use-timeline";
-import { canAttachFiles, pickFiles, receiveFiles, type OfferedFile } from "./web";
+import { useDictation } from "./use-dictation";
+import { canAttachFiles, canDictate, pickFiles, receiveFiles, type OfferedFile } from "./web";
 import { FONT_SIZE, lineHeightFor } from "./type-scale";
 
 /** A run of tool calls shows this many before folding the rest behind a count. */
@@ -174,6 +177,20 @@ export function MateChat({
     setDraftState(text);
   }
 
+  /** Where the caret was last seen in the input; `null` until it has been focused, which means the end. */
+  const selection = useRef<Selection | null>(null);
+  /** The transcript goes in at the caret, into the draft as it is when dictation ends, not as it was at the press. */
+  const dictation = useDictation({
+    resetKey: mate.id,
+    onTranscript: (text) => {
+      const current = drafts.get(mate.id);
+      const caret = caretAfterInsert(current, selection.current, text);
+      drafts.set(mate.id, insertAtCaret(current, selection.current, text));
+      setDraftState(drafts.get(mate.id));
+      selection.current = { start: caret, end: caret };
+    },
+  });
+
   function setAttachments(list: readonly PendingAttachment[]): void {
     pendingAttachments.set(mate.id, list);
     setAttachmentsState(list);
@@ -270,6 +287,9 @@ export function MateChat({
       dropText: { color: colors.foreground, fontSize: FONT_SIZE.body },
       inputRow: { flexDirection: "row" as const, alignItems: "flex-end" as const, gap: 8 },
       inputActions: { gap: 6 },
+      dictation: { flexDirection: "row" as const, alignItems: "center" as const, justifyContent: "flex-end" as const, gap: 4 },
+      dictationLine: { color: colors.foregroundMuted, fontSize: FONT_SIZE.small, fontStyle: "italic" as const },
+      dictationError: { color: colors.statusDanger, fontSize: FONT_SIZE.small },
       input: {
         flex: 1,
         color: colors.foreground,
@@ -471,6 +491,20 @@ export function MateChat({
               ))}
             </View>
           )}
+          {dictation.state.phase === "recording" || dictation.state.phase === "processing" ? (
+            <Text style={styles.dictationLine} numberOfLines={2}>
+              {dictation.state.phase === "processing"
+                ? "Finishing…"
+                : dictation.state.interim === ""
+                  ? "Listening…"
+                  : dictation.state.interim}
+            </Text>
+          ) : null}
+          {dictation.state.error === null ? null : (
+            <Text style={styles.dictationError} accessibilityRole="alert">
+              {dictation.state.error}
+            </Text>
+          )}
           <View style={styles.inputRow}>
             <TextInput
               value={draft}
@@ -492,12 +526,23 @@ export function MateChat({
                     }
                   : undefined
               }
+              onSelectionChange={(event) => {
+                selection.current = event.nativeEvent.selection;
+              }}
               style={styles.input}
             />
             {/* Stacked on the right, so the box keeps its full width: attach above send. */}
             <View style={styles.inputActions}>
               {canAttachFiles ? (
                 <IconButton icon="Paperclip" label="Attach files or images" theme={theme} onPress={openPicker} />
+              ) : null}
+              {canDictate ? (
+                <View style={styles.dictation}>
+                  <DictationButton phase={dictation.state.phase} theme={theme} onPress={dictation.toggle} />
+                  {isDictationActive(dictation.state) ? (
+                    <IconButton icon="X" label="Cancel dictation" theme={theme} onPress={dictation.cancel} />
+                  ) : null}
+                </View>
               ) : null}
               <IconButton
                 icon="Send"

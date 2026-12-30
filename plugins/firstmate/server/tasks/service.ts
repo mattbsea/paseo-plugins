@@ -7,10 +7,10 @@
  * channel.
  */
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { lstat, readdir, realpath, stat } from "node:fs/promises";
-import { isAbsolute, join, relative } from "node:path";
+import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
+import { basename, isAbsolute, join, relative } from "node:path";
 
-import type { FirstmateConfig } from "../../shared/fleet";
+import { CREW_LABELS, type CrewReportSummary, type FirstmateConfig } from "../../shared/fleet";
 import {
   BrokenChannelSchema,
   BrokenTaskSchema,
@@ -36,12 +36,14 @@ import {
   type TaskStep,
   type TaskStepStatus,
   type TaskUpdateRow,
+  type TaskWorker,
   type TasksOverview,
 } from "../../shared/tasks";
 import { daemonSupportsTasks } from "../cli";
 import { resolveTasksRoot } from "../config";
-import { readTextFile, resolveInHome } from "../files";
-import { listAgents } from "../fleet";
+import { parseCrewReport } from "../crew-report";
+import { cleanRelative, readTextFile, resolveInHome } from "../files";
+import { ReportCache, listAgents } from "../fleet";
 import type { PaseoAgent, PaseoApi } from "../host-types";
 import { TaskActivityTracker, registerTaskActivityHooks } from "./activity";
 import { registerTaskOpenHook } from "./charter";
@@ -57,6 +59,10 @@ import {
 } from "./launch";
 
 const MAX_TASK_FILES = 200;
+const MAX_WORKER_DOC_SCAN_BYTES = 65_536;
+const MAX_CACHED_WORKER_REPORTS = 500;
+const WORKER_LABEL_KEY = "firstmate.worker";
+const WORKER_FILE_PATTERN = /^workers\/([^/]+)\/(brief\.md|report\.md)$/;
 
 interface RuntimeEntry {
   agent?: "running" | "idle" | "error" | "gone" | "none";
@@ -87,7 +93,7 @@ export function buildTaskRuntime(
 ): Record<string, RuntimeEntry> {
   const runtime: Record<string, RuntimeEntry> = {};
   for (const agent of taskAgents) {
-    const taskId = agent.labels["firstmate.task"];
+    const taskId = agent.labels[CREW_LABELS.task];
     if (typeof taskId !== "string" || taskId === "") continue;
     const entry = runtime[taskId] ?? {};
     entry.agent = mapAgentStatus(agent);
@@ -95,7 +101,7 @@ export function buildTaskRuntime(
     runtime[taskId] = entry;
   }
   for (const worker of workerAgents) {
-    const taskId = worker.labels["firstmate.task"];
+    const taskId = worker.labels[CREW_LABELS.task];
     if (typeof taskId !== "string" || taskId === "") continue;
     const entry = runtime[taskId] ?? {};
     if (worker.status === "running" || worker.status === "initializing") {
@@ -110,8 +116,8 @@ export function buildTaskRuntime(
 async function collectTaskRuntime(paseo: PaseoApi): Promise<Record<string, RuntimeEntry>> {
   try {
     const [taskAgents, workerAgents] = await Promise.all([
-      listAgents(paseo, { labels: { "firstmate.role": "task" } }),
-      listAgents(paseo, { labels: { "firstmate.role": "task-crew" } }),
+      listAgents(paseo, { labels: { [CREW_LABELS.role]: CREW_LABELS.taskRole } }),
+      listAgents(paseo, { labels: { [CREW_LABELS.role]: CREW_LABELS.taskCrewRole } }),
     ]);
     return buildTaskRuntime(taskAgents, workerAgents);
   } catch (error) {
@@ -428,11 +434,293 @@ async function listTaskFiles(taskFolder: string): Promise<TaskFileEntry[]> {
   return collected;
 }
 
+interface WorkerFolderRecord {
+  name: string;
+  hasBrief: boolean;
+  briefPath: string | null;
+  hasReport: boolean;
+  reportPath: string | null;
+  modifiedMs: number;
+  briefText: string | null;
+  reportSummary: CrewReportSummary | null;
+}
+
+interface WorkerAgentRecord {
+  agent: PaseoAgent;
+  report: CrewReportSummary | null;
+  initialPrompt: string | null;
+}
+
+async function readTextPrefix(path: string, maxBytes: number): Promise<string | null> {
+  let handle;
+  try {
+    handle = await open(path, "r");
+    const buffer = Buffer.alloc(maxBytes);
+    const { bytesRead } = await handle.read(buffer, 0, maxBytes, 0);
+    const slice = buffer.subarray(0, bytesRead);
+    if (slice.includes(0)) return null;
+    return slice.toString("utf8");
+  } catch {
+    return null;
+  } finally {
+    await handle?.close();
+  }
+}
+
+async function scanTaskWorkerFolders(taskFolder: string): Promise<WorkerFolderRecord[]> {
+  const workersDir = join(taskFolder, "workers");
+  let taskReal: string;
+  let workersReal: string;
+  try {
+    const info = await lstat(workersDir);
+    if (info.isSymbolicLink() || !info.isDirectory()) return [];
+    taskReal = await realpath(taskFolder);
+    workersReal = await realpath(workersDir);
+    if (!isInside(taskReal, workersReal)) return [];
+  } catch {
+    return [];
+  }
+
+  let dirents;
+  try {
+    dirents = await readdir(workersReal, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const folders: WorkerFolderRecord[] = [];
+  for (const dirent of dirents) {
+    if (dirent.name.startsWith(".")) continue;
+    const workerDir = join(workersReal, dirent.name);
+    try {
+      const dirInfo = await lstat(workerDir);
+      if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) continue;
+      const workerReal = await realpath(workerDir);
+      if (!isInside(workersReal, workerReal)) continue;
+
+      let hasBrief = false;
+      let hasReport = false;
+      let modifiedMs = Math.floor(dirInfo.mtimeMs);
+      let briefText: string | null = null;
+      let reportSummary: CrewReportSummary | null = null;
+
+      for (const docName of ["brief.md", "report.md"] as const) {
+        const docPath = join(workerReal, docName);
+        try {
+          const docInfo = await lstat(docPath);
+          if (docInfo.isSymbolicLink() || !docInfo.isFile()) continue;
+          const docReal = await realpath(docPath);
+          if (!isInside(workerReal, docReal)) continue;
+          const mtime = Math.floor(docInfo.mtimeMs);
+          if (mtime > modifiedMs) modifiedMs = mtime;
+          if (docName === "brief.md") {
+            hasBrief = true;
+            briefText = await readTextPrefix(docReal, MAX_WORKER_DOC_SCAN_BYTES);
+          } else {
+            hasReport = true;
+            const reportText = docInfo.size <= MAX_WORKER_DOC_SCAN_BYTES
+              ? await readTextPrefix(docReal, MAX_WORKER_DOC_SCAN_BYTES)
+              : null;
+            reportSummary = parseCrewReport(reportText);
+          }
+        } catch {
+          // Missing or inaccessible file; treat as absent.
+        }
+      }
+
+      if (!hasBrief && !hasReport) continue;
+      folders.push({
+        name: dirent.name,
+        hasBrief,
+        briefPath: hasBrief ? `workers/${dirent.name}/brief.md` : null,
+        hasReport,
+        reportPath: hasReport ? `workers/${dirent.name}/report.md` : null,
+        modifiedMs,
+        briefText,
+        reportSummary,
+      });
+    } catch {
+      // Vanished or inaccessible folder; skip.
+    }
+  }
+
+  folders.sort((a, b) => a.name.localeCompare(b.name));
+  return folders;
+}
+
+function workerSlug(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function workerSortRank(worker: TaskWorker): number {
+  if (worker.pendingPermissions > 0) return 0;
+  if (worker.status === "running" || worker.status === "initializing") return 1;
+  if (worker.status === "error") return 2;
+  if (worker.agentId !== null && !worker.archived && worker.status !== "closed") return 3;
+  return 4;
+}
+
+export function mergeTaskWorkers(
+  agents: readonly WorkerAgentRecord[],
+  folders: readonly WorkerFolderRecord[],
+): TaskWorker[] {
+  const sortedAgents = [...agents].sort((a, b) => {
+    const aArchived = a.agent.archivedAt !== null && a.agent.archivedAt !== undefined ? 1 : 0;
+    const bArchived = b.agent.archivedAt !== null && b.agent.archivedAt !== undefined ? 1 : 0;
+    if (aArchived !== bArchived) return aArchived - bArchived;
+    return b.agent.updatedAt.localeCompare(a.agent.updatedAt);
+  });
+
+  const matchedFolder = new Map<string, WorkerFolderRecord>();
+  const claimedFolders = new Set<string>();
+
+  function claim(agentId: string, folder: WorkerFolderRecord): void {
+    matchedFolder.set(agentId, folder);
+    claimedFolders.add(folder.name);
+  }
+
+  // Pass 1: explicit `firstmate.worker` label match.
+  for (const entry of sortedAgents) {
+    const explicit = entry.agent.labels[WORKER_LABEL_KEY]?.trim();
+    if (!explicit) continue;
+    const folder = folders.find(
+      (candidate) =>
+        !claimedFolders.has(candidate.name) &&
+        (candidate.name === explicit || candidate.name.toLowerCase() === explicit.toLowerCase()),
+    );
+    if (folder !== undefined) claim(entry.agent.id, folder);
+  }
+
+  // Pass 2: title slug / prefix or cwd basename match.
+  for (const entry of sortedAgents) {
+    if (matchedFolder.has(entry.agent.id)) continue;
+    const title = (entry.agent.title ?? "").trim();
+    const titleSlug = workerSlug(title);
+    const cwdBase = entry.agent.cwd ? basename(entry.agent.cwd) : "";
+    const folder = folders.find((candidate) => {
+      if (claimedFolders.has(candidate.name)) return false;
+      if (cwdBase === candidate.name) return true;
+      if (title === "") return false;
+      if (titleSlug !== "" && titleSlug === workerSlug(candidate.name)) return true;
+      const prefix = new RegExp(`^${escapeRegExp(candidate.name)}(?:[:\\s—–-]|$)`, "i");
+      return prefix.test(title);
+    });
+    if (folder !== undefined) claim(entry.agent.id, folder);
+  }
+
+  // Pass 3: initial prompt mentions `workers/<name>/` or matches `brief.md`.
+  for (const entry of sortedAgents) {
+    if (matchedFolder.has(entry.agent.id)) continue;
+    const prompt = (entry.initialPrompt ?? "").trim();
+    if (prompt === "") continue;
+    const normalizedPrompt = prompt.replace(/\s+/g, " ");
+    const folder = folders.find((candidate) => {
+      if (claimedFolders.has(candidate.name)) return false;
+      if (prompt.includes(`workers/${candidate.name}/`)) return true;
+      const brief = (candidate.briefText ?? "").trim().replace(/\s+/g, " ");
+      if (brief.length < 20) return false;
+      const probe = brief.slice(0, 80);
+      return normalizedPrompt.includes(probe);
+    });
+    if (folder !== undefined) claim(entry.agent.id, folder);
+  }
+
+  // Pass 4: unambiguous single live unmatched agent paired with single unclaimed folder.
+  const unmatchedAgents = sortedAgents.filter((entry) => !matchedFolder.has(entry.agent.id));
+  const unclaimedFolders = folders.filter((folder) => !claimedFolders.has(folder.name));
+  if (
+    unmatchedAgents.length === 1 &&
+    unclaimedFolders.length === 1 &&
+    (unmatchedAgents[0]!.agent.archivedAt === null || unmatchedAgents[0]!.agent.archivedAt === undefined)
+  ) {
+    claim(unmatchedAgents[0]!.agent.id, unclaimedFolders[0]!);
+  }
+
+  const merged: TaskWorker[] = sortedAgents.map((entry) => {
+    const { agent } = entry;
+    const folder = matchedFolder.get(agent.id) ?? null;
+    const labelName = agent.labels[WORKER_LABEL_KEY]?.trim() || "";
+    const trimmedTitle = (agent.title ?? "").trim();
+    const project = agent.labels[CREW_LABELS.project]?.trim() || null;
+    const archived = agent.archivedAt !== null && agent.archivedAt !== undefined;
+    return {
+      key: folder ? `worker:${folder.name}:${agent.id}` : `agent:${agent.id}`,
+      name: folder?.name ?? (labelName || trimmedTitle || agent.id.slice(0, 8)),
+      agentId: agent.id,
+      title: trimmedTitle || folder?.name || agent.id.slice(0, 8),
+      project,
+      status: agent.status,
+      archived,
+      report: entry.report ?? folder?.reportSummary ?? null,
+      pendingPermissions: agent.pendingPermissions.length,
+      cwd: agent.cwd || null,
+      updatedAt: agent.updatedAt || null,
+      hasBrief: folder?.hasBrief ?? false,
+      briefPath: folder?.briefPath ?? null,
+      hasReport: folder?.hasReport ?? false,
+      reportPath: folder?.reportPath ?? null,
+    };
+  });
+
+  for (const folder of folders) {
+    if (claimedFolders.has(folder.name)) continue;
+    merged.push({
+      key: `worker:${folder.name}`,
+      name: folder.name,
+      agentId: null,
+      title: folder.name,
+      project: null,
+      status: null,
+      archived: false,
+      report: folder.reportSummary,
+      pendingPermissions: 0,
+      cwd: null,
+      updatedAt: folder.modifiedMs > 0 ? new Date(folder.modifiedMs).toISOString() : null,
+      hasBrief: folder.hasBrief,
+      briefPath: folder.briefPath,
+      hasReport: folder.hasReport,
+      reportPath: folder.reportPath,
+    });
+  }
+
+  merged.sort((a, b) => {
+    const rankDiff = workerSortRank(a) - workerSortRank(b);
+    if (rankDiff !== 0) return rankDiff;
+    const timeDiff = (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
+    if (timeDiff !== 0) return timeDiff;
+    return a.name.localeCompare(b.name);
+  });
+
+  return merged;
+}
+
+async function readInitialPrompt(paseo: PaseoApi, agentId: string): Promise<string | null> {
+  try {
+    const page = await paseo.agents
+      .ref(agentId)
+      .timeline.refetch({ direction: "after", limit: 3, projection: "projected" });
+    for (const entry of page.entries) {
+      if (entry.item.type === "user_message" && entry.item.text.trim() !== "") {
+        return entry.item.text;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function loadTaskDetail(
   tasksRoot: string,
   id: string,
   runtime: Record<string, RuntimeEntry> = {},
   paseo?: PaseoApi,
+  workerReports: ReportCache = new ReportCache(),
+  rememberWorker?: (agentId: string) => void,
 ): Promise<TaskDetail> {
   const result = await runFmTasks(tasksRoot, ["task", "show", id, "--activity", "--runtime", "-"], {
     stdin: JSON.stringify(runtime),
@@ -453,7 +741,35 @@ export async function loadTaskDetail(
   } catch {
     brief = null;
   }
-  const files = await listTaskFiles(taskFolder);
+  const [files, workerFolders] = await Promise.all([
+    listTaskFiles(taskFolder),
+    scanTaskWorkerFolders(taskFolder),
+  ]);
+
+  let workerAgentRecords: WorkerAgentRecord[] = [];
+  if (paseo !== undefined) {
+    let workerAgents: PaseoAgent[] = [];
+    try {
+      workerAgents = await listAgents(
+        paseo,
+        { labels: { [CREW_LABELS.role]: CREW_LABELS.taskCrewRole, [CREW_LABELS.task]: task.id } },
+        { includeArchived: true },
+      );
+    } catch (error) {
+      console.warn(`[firstmate] could not list workers for task ${task.id}:`, error);
+    }
+    workerAgentRecords = await Promise.all(
+      workerAgents.map(async (agent) => {
+        rememberWorker?.(agent.id);
+        const [report, initialPrompt] = await Promise.all([
+          workerReports.reportFor(paseo, agent).catch(() => null),
+          workerFolders.length > 0 ? readInitialPrompt(paseo, agent.id) : Promise.resolve(null),
+        ]);
+        return { agent, report, initialPrompt };
+      }),
+    );
+  }
+  const workers = mergeTaskWorkers(workerAgentRecords, workerFolders);
 
   let agentArchived = false;
   if (paseo !== undefined && task.agentId !== null) {
@@ -466,12 +782,48 @@ export async function loadTaskDetail(
     }
   }
 
-  return { task, brief, steps, updates, files, agentArchived };
+  return { task, brief, steps, updates, files, workers, agentArchived };
 }
 
 export async function readTaskProducedFile(tasksRoot: string, taskId: string, path: string) {
+  const rawTrimmed = path.trim().replace(/\\/g, "/").replace(/^\.\/+/, "");
+  if (rawTrimmed === "workers" || rawTrimmed.startsWith("workers/")) {
+    if (rawTrimmed.split("/").includes("..")) {
+      throw new Error(`"${path}" is outside the task workers folder.`);
+    }
+  }
+  const rel = cleanRelative(path);
   const result = await runFmTasks(tasksRoot, ["task", "show", taskId]);
   const task = TaskListItemSchema.parse(result.task);
+  if (rel === "workers" || rel.startsWith("workers/")) {
+    const match = WORKER_FILE_PATTERN.exec(rel);
+    const workerName = match?.[1];
+    const docName = match?.[2];
+    if (workerName === undefined || docName === undefined || workerName === "." || workerName === "..") {
+      throw new Error("Only workers/<name>/brief.md and workers/<name>/report.md can be previewed under workers/.");
+    }
+    const { absolute: taskFolder } = await resolveInHome(tasksRoot, `${task.channel}/${task.id}`);
+    const taskReal = await realpath(taskFolder);
+    const workersDir = join(taskReal, "workers");
+    const workerDir = join(workersDir, workerName);
+    const docPath = join(workerDir, docName);
+    for (const [label, target] of [
+      ["workers", workersDir],
+      [`workers/${workerName}`, workerDir],
+      [rel, docPath],
+    ] as const) {
+      const info = await lstat(target);
+      if (info.isSymbolicLink()) {
+        throw new Error(`"${label}" is a symlink and cannot be previewed.`);
+      }
+    }
+    const workersReal = await realpath(workersDir);
+    if (!isInside(taskReal, workersReal)) {
+      throw new Error(`"${rel}" leads outside the task workers folder.`);
+    }
+    const file = await readTextFile(workersReal, `${workerName}/${docName}`);
+    return { ...file, path: `workers/${workerName}/${docName}` };
+  }
   const { absolute: filesDir } = await resolveInHome(tasksRoot, `${task.channel}/${task.id}/files`);
   return readTextFile(filesDir, path);
 }
@@ -486,6 +838,19 @@ export function registerTasks(
   readConfig: () => Promise<FirstmateConfig>,
 ): TasksRegistration {
   const activity = new TaskActivityTracker();
+  // Dedicated ReportCache for task-crew workers so loadFleet's retain() never evicts them.
+  const workerReports = new ReportCache();
+  const recentWorkerIds = new Set<string>();
+
+  function rememberWorker(agentId: string): void {
+    recentWorkerIds.delete(agentId);
+    recentWorkerIds.add(agentId);
+    if (recentWorkerIds.size > MAX_CACHED_WORKER_REPORTS) {
+      const oldest = recentWorkerIds.values().next().value;
+      if (oldest !== undefined) recentWorkerIds.delete(oldest);
+      workerReports.retain(recentWorkerIds);
+    }
+  }
 
   async function tasksRoot(): Promise<string> {
     return resolveTasksRoot(await readConfig());
@@ -520,7 +885,7 @@ export function registerTasks(
 
   server.handle(showTaskRpc, async ({ id }, { paseo }) => {
     const runtime = await collectTaskRuntime(paseo);
-    return loadTaskDetail(await tasksRoot(), id, runtime, paseo);
+    return loadTaskDetail(await tasksRoot(), id, runtime, paseo, workerReports, rememberWorker);
   });
 
   server.handle(readTaskFileRpc, async ({ taskId, path }) => readTaskProducedFile(await tasksRoot(), taskId, path));

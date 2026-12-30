@@ -49,22 +49,29 @@ export function summarizeAgent(agent: PaseoAgent): AgentSummary {
   };
 }
 
-/** Every agent matching `filter`, across pages, archived ones excluded. */
+/** Every agent matching `filter`, across pages; archived ones excluded unless `includeArchived` is true. */
 export async function listAgents(
   paseo: PaseoApi,
   filter: NonNullable<AgentListOptions["filter"]> = {},
+  options: { includeArchived?: boolean } = {},
 ): Promise<PaseoAgent[]> {
+  const includeArchived = options.includeArchived === true;
+  const effectiveFilter: NonNullable<AgentListOptions["filter"]> = includeArchived
+    ? { ...filter, includeArchived: true }
+    : filter;
   const agents: PaseoAgent[] = [];
   let cursor: string | undefined;
   do {
     const page = await paseo.agents.list({
-      filter,
+      filter: effectiveFilter,
       page: cursor === undefined ? { limit: PAGE_SIZE } : { limit: PAGE_SIZE, cursor },
     });
     agents.push(...page.entries.map((entry) => entry.agent));
     cursor = page.pageInfo.nextCursor ?? undefined;
   } while (cursor !== undefined);
-  return agents.filter((agent) => agent.archivedAt === null || agent.archivedAt === undefined);
+  return includeArchived
+    ? agents
+    : agents.filter((agent) => agent.archivedAt === null || agent.archivedAt === undefined);
 }
 
 /**

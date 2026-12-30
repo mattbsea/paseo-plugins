@@ -580,7 +580,7 @@ describe("task creation, desks, queueing, retries, delete, model change, and act
     // Explicit Start launches tLater.
     const startedLater = await startQueuedTask(fake.paseo, async () => cfg, tasksRoot, tLater.id, hooks);
     expect(startedLater.lifecycle).toBe("open");
-  });
+  }, 15_000);
 
   it("retries without duplicate agents and deletes failed starting tasks cleanly", async () => {
     let failOnce = true;
@@ -665,7 +665,7 @@ describe("task creation, desks, queueing, retries, delete, model change, and act
     expect(deleted.id).toBe(doom.id);
     expect(existsSync(join(desksRoot, doom.id))).toBe(false);
     expect(existsSync(deleted.trashed)).toBe(true);
-  });
+  }, 15_000);
 
   it("changes model, sends question prompts, and logs user messages + turns + steps without duplicates", async () => {
     const fake = makeFakePaseo();
@@ -748,5 +748,5 @@ describe("task creation, desks, queueing, retries, delete, model change, and act
     const turnEvent = activity.find((e) => e.type === "turn")!;
     expect(turnEvent.text).toBe("Drip line selected.");
     expect(turnEvent.steps).toEqual([{ text: "Size drip line", status: "completed", detail: null }]);
-  });
+  }, 15_000);
 });

@@ -9,6 +9,8 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
+import { AgentStatusSchema, CrewReportSchema } from "./fleet";
+
 export const TASK_LIFECYCLES = ["queued", "starting", "open", "paused", "moving", "done", "cancelled"] as const;
 export const TaskLifecycleSchema = z.enum(TASK_LIFECYCLES);
 export type TaskLifecycle = z.infer<typeof TaskLifecycleSchema>;
@@ -147,12 +149,32 @@ export const TasksOverviewSchema = z.object({
 });
 export type TasksOverview = z.infer<typeof TasksOverviewSchema>;
 
+export const TaskWorkerSchema = z.object({
+  key: z.string(),
+  name: z.string(),
+  agentId: z.string().nullable(),
+  title: z.string(),
+  project: z.string().nullable(),
+  status: AgentStatusSchema.nullable(),
+  archived: z.boolean(),
+  report: CrewReportSchema.nullable(),
+  pendingPermissions: z.number().int().nonnegative(),
+  cwd: z.string().nullable(),
+  updatedAt: z.string().nullable(),
+  hasBrief: z.boolean(),
+  briefPath: z.string().nullable(),
+  hasReport: z.boolean(),
+  reportPath: z.string().nullable(),
+});
+export type TaskWorker = z.infer<typeof TaskWorkerSchema>;
+
 export const TaskDetailSchema = z.object({
   task: TaskListItemSchema,
   brief: z.string().nullable(),
   steps: z.array(TaskStepSchema),
   updates: z.array(TaskUpdateRowSchema),
   files: z.array(TaskFileEntrySchema),
+  workers: z.array(TaskWorkerSchema).default([]),
   agentArchived: z.boolean().optional(),
 });
 export type TaskDetail = z.infer<typeof TaskDetailSchema>;

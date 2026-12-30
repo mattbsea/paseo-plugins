@@ -26,7 +26,6 @@ import {
   showTask,
   startTask,
   type Channel,
-  type TaskFileEntry,
   type TaskListItem,
   type TaskStep,
 } from "../../shared/tasks";
@@ -46,10 +45,16 @@ import {
   taskStateIcon,
   taskStateLabel,
   taskStateTone,
+  taskWorkerDisplay,
   updateTimeLabel,
 } from "./format";
 import { withAlpha } from "./icons";
 import { TASKS_QUERY_KEY } from "./query";
+
+interface TaskPreviewTarget {
+  path: string;
+  size?: number;
+}
 
 function TaskFileModal({
   theme,
@@ -59,7 +64,7 @@ function TaskFileModal({
 }: {
   theme: PluginTheme;
   taskId: string;
-  file: TaskFileEntry | null;
+  file: TaskPreviewTarget | null;
   onClose: () => void;
 }) {
   const read = useRpc(readTaskFile);
@@ -75,13 +80,19 @@ function TaskFileModal({
   if (file === null) return null;
   const markdown = isMarkdownFile(file.path);
   const data = fileQuery.data;
+  const sizeLabel =
+    data !== undefined && data !== null
+      ? `${formatFileSize(data.size)} · read-only`
+      : file.size !== undefined
+        ? `${formatFileSize(file.size)} · read-only`
+        : "read-only";
 
   return (
     <Modal title={file.path} open={true} onOpenChange={(next) => { if (!next) onClose(); }}>
       <Modal.Content scrollable={false} style={{ flex: 1 }} contentContainerStyle={{ flex: 1, padding: 14, gap: 10 }}>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT_SIZE.caption }}>
-            {formatFileSize(file.size)} · read-only
+            {sizeLabel}
           </Text>
           {markdown && data?.content !== null && data?.content !== undefined ? (
             <IconButton
@@ -332,7 +343,7 @@ export function TaskPage({
   const [stepsExpanded, setStepsExpanded] = useState(!compact);
   const [overviewExpanded, setOverviewExpanded] = useState(!compact);
   const [showBrief, setShowBrief] = useState(false);
-  const [openFile, setOpenFile] = useState<TaskFileEntry | null>(null);
+  const [openFile, setOpenFile] = useState<TaskPreviewTarget | null>(null);
   const [modelModalOpen, setModelModalOpen] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
 
@@ -461,6 +472,70 @@ export function TaskPage({
         backgroundColor: colors.surface0,
       },
       fileChipText: { color: colors.foreground, fontSize: FONT_SIZE.small },
+      workerBlock: { gap: 6 },
+      workerBlockSep: {
+        borderTopWidth: 1,
+        borderTopColor: colors.border,
+        paddingTop: 8,
+        marginTop: 2,
+      },
+      workerHeader: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        flexWrap: "wrap" as const,
+        gap: 8,
+      },
+      workerStatus: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 5,
+        flexShrink: 0,
+      },
+      workerStatusText: {
+        fontSize: FONT_SIZE.caption,
+        fontWeight: "600" as const,
+      },
+      workerTitle: {
+        flex: 1,
+        minWidth: 110,
+        color: colors.foreground,
+        fontSize: FONT_SIZE.small,
+        fontWeight: "500" as const,
+        lineHeight: lineHeightFor(FONT_SIZE.small),
+      },
+      workerProjectChip: {
+        paddingHorizontal: 8,
+        paddingVertical: 2,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: colors.border,
+        backgroundColor: colors.surface0,
+      },
+      workerProjectText: {
+        color: colors.foregroundMuted,
+        fontSize: FONT_SIZE.caption,
+      },
+      workerActions: {
+        flexDirection: "row" as const,
+        flexWrap: "wrap" as const,
+        gap: 8,
+      },
+      workerActionChip: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 5,
+        paddingHorizontal: 9,
+        paddingVertical: 4,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: colors.border,
+        backgroundColor: colors.surface0,
+      },
+      workerActionText: {
+        color: colors.foreground,
+        fontSize: FONT_SIZE.caption,
+        fontWeight: "500" as const,
+      },
       row: { flexDirection: "row" as const, alignItems: "baseline" as const, gap: 10 },
       rowTag: { width: 58, fontSize: FONT_SIZE.caption, fontWeight: "600" as const, flexShrink: 0 },
       rowText: { flex: 1, color: colors.foreground, fontSize: FONT_SIZE.small, lineHeight: lineHeightFor(FONT_SIZE.small) },
@@ -508,6 +583,7 @@ export function TaskPage({
     steps[steps.length - 1] ??
     null;
   const files = detail?.files ?? [];
+  const workers = detail?.workers ?? [];
   const updates = detail?.updates ?? [];
   const agentArchived = detail?.agentArchived === true;
 
@@ -695,6 +771,109 @@ export function TaskPage({
       </View>
     );
 
+  const workersCard =
+    workers.length === 0 ? null : (
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Workers</Text>
+        {workers.map((worker, index) => {
+          const display = taskWorkerDisplay(theme, worker);
+          const canOpenWorker = worker.agentId !== null && navigation !== undefined;
+          const hasActions =
+            (worker.hasReport && worker.reportPath !== null) ||
+            (worker.hasBrief && worker.briefPath !== null) ||
+            canOpenWorker;
+          return (
+            <View
+              key={worker.key}
+              style={[styles.workerBlock, index > 0 ? styles.workerBlockSep : null]}
+            >
+              <View style={styles.workerHeader}>
+                <View style={styles.workerStatus}>
+                  {display.running ? <Spinner size={12} color={display.color} /> : null}
+                  <Text style={[styles.workerStatusText, { color: display.color }]}>
+                    {display.label}
+                  </Text>
+                </View>
+                <Text style={styles.workerTitle} numberOfLines={2}>
+                  {worker.title}
+                </Text>
+                {worker.project === null || worker.project === "" ? null : (
+                  <View style={styles.workerProjectChip}>
+                    <Text style={styles.workerProjectText} numberOfLines={1}>
+                      {worker.project}
+                    </Text>
+                  </View>
+                )}
+              </View>
+              {display.subtitle === null ? null : (
+                <Text style={styles.muted} numberOfLines={2}>
+                  {display.subtitle}
+                </Text>
+              )}
+              {hasActions ? (
+                <View style={styles.workerActions}>
+                  {worker.hasReport && worker.reportPath !== null ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Preview ${worker.reportPath}`}
+                      style={styles.workerActionChip}
+                      onPress={() => setOpenFile({ path: worker.reportPath! })}
+                    >
+                      <Icon name="FileText" size={12} color={theme.colors.foregroundMuted} />
+                      <Text style={styles.workerActionText}>report.md</Text>
+                    </Pressable>
+                  ) : null}
+                  {worker.hasBrief && worker.briefPath !== null ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Preview ${worker.briefPath}`}
+                      style={styles.workerActionChip}
+                      onPress={() => setOpenFile({ path: worker.briefPath! })}
+                    >
+                      <Icon name="FileText" size={12} color={theme.colors.foregroundMuted} />
+                      <Text style={styles.workerActionText}>brief.md</Text>
+                    </Pressable>
+                  ) : null}
+                  {canOpenWorker ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Open worker ${worker.title} in Paseo`}
+                      style={[
+                        styles.workerActionChip,
+                        display.needsPermission
+                          ? {
+                              borderColor: withAlpha(theme.colors.statusWarning, "99"),
+                              backgroundColor: withAlpha(theme.colors.statusWarning, "20"),
+                            }
+                          : null,
+                      ]}
+                      onPress={() => navigation!.openAgent({ agentId: worker.agentId! })}
+                    >
+                      <Icon
+                        name="ExternalLink"
+                        size={12}
+                        color={display.needsPermission ? theme.colors.statusWarning : theme.colors.foregroundMuted}
+                      />
+                      <Text
+                        style={[
+                          styles.workerActionText,
+                          display.needsPermission
+                            ? { color: theme.colors.statusWarning, fontWeight: "600" }
+                            : null,
+                        ]}
+                      >
+                        Open in Paseo
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
+          );
+        })}
+      </View>
+    );
+
   const siblingsCard =
     siblings.length === 0 ? null : (
       <View style={styles.card}>
@@ -809,7 +988,7 @@ export function TaskPage({
       </View>
     );
 
-  const rightStack = [siblingsCard, filesCard].filter((card) => card !== null);
+  const rightStack = [workersCard, siblingsCard, filesCard].filter((card) => card !== null);
   const detailsCards = (
     <>
       {leadText === "" ? null : <Text style={styles.lead}>{leadText}</Text>}
@@ -835,6 +1014,7 @@ export function TaskPage({
       ) : (
         <>
           {stepsCard}
+          {workersCard}
           {siblingsCard}
           {filesCard}
         </>

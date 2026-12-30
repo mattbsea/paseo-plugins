@@ -11,6 +11,11 @@ read before you move.
 
 ### Added
 
+- **Task workers (`task-crew`), `crew-seen` clearing, and Workers card** (Paseo 0.22+):
+  - Standardizes `CREW_LABELS.taskRole` (`"task"`) and `CREW_LABELS.taskCrewRole` (`"task-crew"`), aligns `templates/data/task-charter.md` with `subscribe: true`, `task/<id>` branches, `repo-files/`, and `repos/.locks/` rules, and keeps the FirstMate board and steer relay strictly scoped to `firstmate.role=crew`.
+  - Extends `server/crew-seen.ts` to clear `requiresAttention` (`"finished"`) on `firstmate.role=task-crew` children when their parent `firstmate.role=task` agent completes a turn.
+  - Extends `TaskDetail` with merged live/archived `task-crew` agents and `<taskFolder>/workers/<name>/{brief,report}.md` folders (using a dedicated `ReportCache` for closing status lines), adds symlink-safe read-only previews for `workers/<name>/brief.md` and `workers/<name>/report.md`, and follows up queue drainage when a `task-crew` worker settles.
+  - Adds the **Workers** card on the task page (desktop and phone) with status tone/label, closing report line, project chip, `report.md` / `brief.md` preview buttons, and **Open in Paseo** (highlighted when waiting on a permission).
 - **Repository clones, `repo-files/` and local-only safety behind a setting** (*Use repository clones in `repos/`*, off by default). While off, nothing about today's behaviour changes. While on, the plugin creates `repos/`, `repo-files/` and `backups/`, appends the repository-clones instructions to `AGENTS.md`, copies `repo-files/<name>/` into new trusted worktrees via `worktree.create.after`, and exposes `firstmate.repos.*` RPCs backed by `bin/fm-tasks` (locked fetch, locked local-only fast-forward landing to the approved commit with a backup bundle, leftovers inspection, and safe worktree checks/removal).
 - **Task creation, desks, charter injection, and live task chat** (Paseo 0.22+):
   - **Add a task…** at the bottom of the Tasks list (channel chip defaulting to the viewed channel or General, **Later** toggle, immediate selection/opening of the created task, auto-initializing `tasks/` if needed).

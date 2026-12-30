@@ -409,7 +409,7 @@ async function launchStartingTaskUnlocked(
       agentId,
       title: task.title,
       labels: {
-        [CREW_LABELS.role]: CREW_LABELS.taskAgentRole,
+        [CREW_LABELS.role]: CREW_LABELS.taskRole,
         [CREW_LABELS.task]: id,
       },
       prompt: brief,

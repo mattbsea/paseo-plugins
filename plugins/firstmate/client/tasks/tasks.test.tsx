@@ -76,7 +76,7 @@ vi.mock("@tanstack/react-query", () => ({
   useQueryClient: () => ({ invalidateQueries: async () => {}, setQueryData() {} }),
 }));
 
-import { groupTasksList, otherChannelTasks, previewChannelSlug } from "./format";
+import { groupTasksList, otherChannelTasks, previewChannelSlug, taskWorkerDisplay } from "./format";
 import { TasksScreen } from "./screen";
 import { TasksSidebarItem } from "./sidebar";
 
@@ -329,9 +329,46 @@ describe("TasksScreen", () => {
       steps: [{ text: "Choose the watering line", status: "in_progress", detail: null }],
       updates: [{ key: "u1", at: "2026-12-30T14:00:00Z", kind: "turn", text: "Asked you." }],
       files: [{ name: "layout.md", path: "layout.md", size: 40, modifiedMs: 100 }],
+      workers: [
+        {
+          key: "worker:timer-check:w-1",
+          name: "timer-check",
+          agentId: "w-1",
+          title: "Check the timer outputs",
+          project: "garden-controller",
+          status: "idle",
+          archived: false,
+          report: { state: "done", text: "Outlet 2 is free" },
+          pendingPermissions: 0,
+          cwd: "/wt/timer-check",
+          updatedAt: "2026-12-30T14:00:00Z",
+          hasBrief: true,
+          briefPath: "workers/timer-check/brief.md",
+          hasReport: true,
+          reportPath: "workers/timer-check/report.md",
+        },
+        {
+          key: "worker:valve-perm:w-2",
+          name: "valve-perm",
+          agentId: "w-2",
+          title: "Test valve relay",
+          project: "garden-controller",
+          status: "idle",
+          archived: false,
+          report: null,
+          pendingPermissions: 1,
+          cwd: "/wt/valve-perm",
+          updatedAt: "2026-12-30T14:01:00Z",
+          hasBrief: false,
+          briefPath: null,
+          hasReport: false,
+          reportPath: null,
+        },
+      ],
       agentArchived: false,
     };
 
+    const openedAgents: string[] = [];
     let tree!: ReturnType<typeof create>;
     act(() => {
       tree = create(
@@ -340,7 +377,12 @@ describe("TasksScreen", () => {
           layout: { compact: false, platform: "web" },
           params: { id: "t-q" },
           openScreen() {},
-          navigation: { openAgent() {}, openWorkspace() {} },
+          navigation: {
+            openAgent({ agentId }: { agentId: string }) {
+              openedAgents.push(agentId);
+            },
+            openWorkspace() {},
+          },
         } as never),
       );
     });
@@ -349,11 +391,74 @@ describe("TasksScreen", () => {
     expect(text).toContain("Plan the raised-bed irrigation");
     expect(text).toContain("Drip line or soaker hose?");
     expect(text).toContain("Drip");
+    expect(text).toContain("Workers");
+    expect(text).toContain("Check the timer outputs");
+    expect(text).toContain("Outlet 2 is free");
+    expect(text).toContain("garden-controller");
+    expect(text).toContain("needs input");
+    expect(text).toContain("report.md");
+    expect(text).toContain("brief.md");
     expect(text).toContain("Change model");
     expect(text).toContain("Open in Paseo");
     expect(text).toContain("Later");
     expect(text).toContain("Add");
     expect(tree.root.findAllByType("AgentChat" as never)).toHaveLength(1);
+
+    // Click report.md -> opens read-only Modal for workers/timer-check/report.md
+    const reportBtn = tree.root.findAllByType("Pressable" as never).find(
+      (node) => node.props.accessibilityLabel === "Preview workers/timer-check/report.md",
+    );
+    expect(reportBtn).toBeDefined();
+    act(() => {
+      reportBtn!.props.onPress();
+    });
+    const modals = tree.root.findAllByType("Modal" as never);
+    expect(modals.some((modal) => modal.props.title === "workers/timer-check/report.md")).toBe(true);
+
+    // Click Open in Paseo on the permission-blocked worker
+    const openWorkerBtn = tree.root.findAllByType("Pressable" as never).find(
+      (node) => node.props.accessibilityLabel === "Open worker Test valve relay in Paseo",
+    );
+    expect(openWorkerBtn).toBeDefined();
+    act(() => {
+      openWorkerBtn!.props.onPress();
+    });
+    expect(openedAgents).toEqual(["w-2"]);
+  });
+
+  it("formats worker display states accurately", () => {
+    const base = {
+      key: "k",
+      name: "w",
+      agentId: "a",
+      title: "Worker",
+      project: null,
+      status: "idle" as const,
+      archived: false,
+      report: null,
+      pendingPermissions: 0,
+      cwd: null,
+      updatedAt: null,
+      hasBrief: false,
+      briefPath: null,
+      hasReport: false,
+      reportPath: null,
+    };
+    expect(taskWorkerDisplay(THEME, { ...base, pendingPermissions: 2 }).label).toBe("needs input");
+    expect(taskWorkerDisplay(THEME, { ...base, pendingPermissions: 2 }).needsPermission).toBe(true);
+    expect(taskWorkerDisplay(THEME, { ...base, status: "error" }).label).toBe("failed");
+    expect(taskWorkerDisplay(THEME, { ...base, status: "running" }).running).toBe(true);
+    expect(taskWorkerDisplay(THEME, { ...base, status: "running" }).label).toBe("working");
+    expect(taskWorkerDisplay(THEME, { ...base, report: { state: "done", text: "ok" } }).label).toBe("done");
+    expect(taskWorkerDisplay(THEME, { ...base, report: { state: "blocked", text: "need key" } }).label).toBe("blocked");
+    expect(taskWorkerDisplay(THEME, { ...base, report: { state: "needs-decision", text: "pick one" } }).label).toBe("needs input");
+    expect(taskWorkerDisplay(THEME, { ...base, report: { state: "paused", text: "hold" } }).label).toBe("paused");
+    expect(taskWorkerDisplay(THEME, { ...base, report: { state: "failed", text: "boom" } }).label).toBe("failed");
+    expect(taskWorkerDisplay(THEME, { ...base, report: { state: "resolved", text: "fixed" } }).label).toBe("resolved");
+    expect(taskWorkerDisplay(THEME, { ...base, agentId: null, status: null, hasReport: true }).label).toBe("done");
+    expect(taskWorkerDisplay(THEME, { ...base, agentId: null, status: null, hasReport: false }).label).toBe("recorded");
+    expect(taskWorkerDisplay(THEME, { ...base, status: "closed", archived: true }).label).toBe("closed");
+    expect(taskWorkerDisplay(THEME, base).label).toBe("idle");
   });
 
   it("omits AgentChat on done, cancelled, and archived tasks so Unarchive cannot bypass Reopen", () => {
@@ -375,6 +480,7 @@ describe("TasksScreen", () => {
         steps: [],
         updates: [],
         files: [],
+        workers: [],
         agentArchived: variant.agentArchived,
       };
       let tree!: ReturnType<typeof create>;
@@ -396,7 +502,7 @@ describe("TasksScreen", () => {
   it("renders Start for queued tasks and Try again + Delete for failed starting tasks", () => {
     const queuedTask = task("t-que", "garden", "Queued task", { lifecycle: "queued", state: "queued" });
     mockState.overview = { ...sampleOverview, tasks: [queuedTask] };
-    mockState.detail = { task: queuedTask, brief: "Do later.", steps: [], updates: [], files: [], agentArchived: false };
+    mockState.detail = { task: queuedTask, brief: "Do later.", steps: [], updates: [], files: [], workers: [], agentArchived: false };
     let queuedTree!: ReturnType<typeof create>;
     act(() => {
       queuedTree = create(
@@ -417,7 +523,7 @@ describe("TasksScreen", () => {
       error: "auto mode rejected on Haiku",
     });
     mockState.overview = { ...sampleOverview, tasks: [failedTask] };
-    mockState.detail = { task: failedTask, brief: "Start me.", steps: [], updates: [], files: [], agentArchived: false };
+    mockState.detail = { task: failedTask, brief: "Start me.", steps: [], updates: [], files: [], workers: [], agentArchived: false };
     let failedTree!: ReturnType<typeof create>;
     act(() => {
       failedTree = create(
@@ -444,6 +550,25 @@ describe("TasksScreen", () => {
       steps: [{ text: "Choose the watering line", status: "in_progress", detail: null }],
       updates: [],
       files: [],
+      workers: [
+        {
+          key: "worker:folder-only",
+          name: "folder-only",
+          agentId: null,
+          title: "Check tap pressure",
+          project: "garden-controller",
+          status: null,
+          archived: false,
+          report: { state: "done", text: "Pressure OK at 40 psi" },
+          pendingPermissions: 0,
+          cwd: null,
+          updatedAt: null,
+          hasBrief: true,
+          briefPath: "workers/folder-only/brief.md",
+          hasReport: false,
+          reportPath: null,
+        },
+      ],
       agentArchived: false,
     };
     let tree!: ReturnType<typeof create>;
@@ -461,5 +586,9 @@ describe("TasksScreen", () => {
     expect(text).toContain("Tasks");
     expect(text).toContain("Plan the raised-bed irrigation");
     expect(text).toContain("Steps · 0 of 1");
+    expect(text).toContain("Workers");
+    expect(text).toContain("Check tap pressure");
+    expect(text).toContain("Pressure OK at 40 psi");
+    expect(text).toContain("brief.md");
   });
 });

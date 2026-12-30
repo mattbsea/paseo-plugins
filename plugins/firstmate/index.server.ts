@@ -52,6 +52,8 @@ import {
   writeConfig,
 } from "./shared/fleet";
 import { findHomeFiles, listHomeFiles, readHomeFile, writeHomeFile } from "./shared/files";
+import { registerRepoFiles } from "./server/tasks/repo-files";
+import { registerRepoHandlers } from "./server/tasks/repos";
 import { startWatches } from "./server/watch-service";
 import { validateTaskSettingsOnSave } from "./server/tasks/model";
 import { registerTasks } from "./server/tasks/service";
@@ -179,6 +181,9 @@ export default function contribute(server: PluginServerContext) {
   // board's `useSettings` reads and writes valid for this installation.
   server.registerSettings(displaySettings);
 
+  registerRepoHandlers(server, readFirstmateConfig);
+  const unregisterRepoFiles = registerRepoFiles(server, readFirstmateConfig);
+
   const unregisterRelay = registerSteerRelay(server, steers, readFirstmateConfig);
   // A crewmate whose finish the first mate has been told about leaves Paseo's "Ready to review"; see server/crew-seen.ts.
   const unregisterCrewSeen = registerCrewSeen(server, readFirstmateConfig);
@@ -194,6 +199,7 @@ export default function contribute(server: PluginServerContext) {
     unregisterRelay();
     unregisterCrewSeen();
     tasks.stop();
+    unregisterRepoFiles();
     watches.stop();
   };
 }

@@ -258,6 +258,13 @@ under a shared **FirstMate Tasks** project, receives `data/task-charter.md` thro
 and respects the **Tasks working at once** queue limit (FIFO automatic drain, skipping **Later** tasks).
 The Files view also adds a **Home / Tasks** toggle while keeping `fm-tasks`-owned record files read-only.
 
+**Repository clones in `repos/`** are wired behind an opt-in setting (*Use repository clones in
+`repos/`*, off by default), so nothing about today's behaviour changes until you turn it on. When on,
+the plugin uses `data/projects.md` and clones under `repos/`, copies untracked files from
+`repo-files/<name>/` into each new trusted worktree through Paseo's `worktree.create.after` hook, and
+exposes `firstmate.repos.*` calls through `bin/fm-tasks` (including local-only landing under
+`repos/.locks/<name>` with a backup bundle at `backups/<name>.bundle`).
+
 Live task-worker tracking, Pause/Resume/Done/Cancel/Reopen controls, PR watches, moving tasks, and repo
 management are not built yet; the existing FirstMate board and first mate behave as before. Polling
 never creates the tasks directory until you turn Tasks on, add a channel, or add a task.
@@ -295,6 +302,9 @@ word that it has been done, and `--runtime` passes in what is running.
 
 - **First mate** — which agent it is, and *Release* to forget it (the agent keeps running).
 - **Home directory** — where the first mate lives. It can be moved only while no first mate is aboard.
+- **Use repository clones in `repos/`** — off by default, keeping the first mate on Paseo's project
+  list until migration. On uses `data/projects.md` with clones in `repos/`, copies `repo-files/<name>/`
+  into new worktrees, and lands local-only branches under a lock with a backup bundle.
 - **Tasks** (Paseo 0.22+) — **Tasks working at once** (whole number `>= 1`, default `3`), **Default model
   for tasks** ("Same as the first mate" resolves freshly at each launch; when the first mate runs on
   Cheapskate, each task launches directly on the model behind Cheapskate at that moment with no

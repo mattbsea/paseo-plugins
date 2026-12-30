@@ -34,7 +34,7 @@ compile time. This file covers only what is specific to `firstmate`.
 | `server/watches.ts`           | The watch runner: the minute timer, runs, the queue, `<firstmate-watch>` notes, `watches.json`. |
 | `server/watch-service.ts`     | The runner wired to Paseo: the kept Paseo handle, delivery to the first mate, the on/off switch. |
 | `bin/fm-tasks`, `bin/fm_tasks/` | The Tasks command, in Python: records, moves, clones and the git safety rules; called by `server/tasks/`. See *Tasks records have one writer*. |
-| `shared/tasks.ts`, `server/tasks/` | Tasks RPC contracts, `fm-tasks` runner, ancestor instruction checks, model/Cheapskate lookup, `task-charter.md` open hook, shared-project desks, launch/queue/retry/delete/model-change, activity logging, and file preview, gated on Paseo 0.22+. |
+| `shared/tasks.ts`, `server/tasks/` | Tasks RPC contracts, `fm-tasks` runners, ancestor instruction checks, model/Cheapskate lookup, `task-charter.md` open hook, shared-project desks, launch/queue/retry/delete/model-change, activity logging, file preview (gated on Paseo 0.22+), repository RPCs, and `worktree.create.after` `repo-files/` copy (behind `useRepoClones`). |
 | `client/tasks/` | The Tasks sidebar item (with `Needs you + To review` badge), channel list with **Add a task…**, channel modals, and task page (question action buttons, Start/Try again/Delete/Change model/Open in Paseo, embedded `<AgentChat>` for live tasks). |
 | `server/watch-files.ts`       | `watches/`: which files are watches, their `schedule:` line, seeding the built-ins.        |
 | `server/watch-schedule.ts`    | A crontab line → `Schedule`, and whether a local minute matches it. Pure.                  |
@@ -824,9 +824,7 @@ all, so a lost connection keeps them; a failed send puts them back unless someth
 ## Tasks records have one writer: `fm-tasks`
 
 `channel.md`, `task.json`, `log.md` and `activity.jsonl` are written by `bin/fm-tasks` and nothing else.
-Server code (`server/tasks/`) runs the command for channel and task reads and writes; it does not write those files or re-implement a rule
-(state derivation, what counts as landed, how a move is undone). Polling `firstmate.tasks.load` never creates the tasks folder on disk. `summary.md`, `notes.md` and a task's
-`files/` belong to agents, and are read leniently.
+Server code (`server/tasks/`) runs the command (`server/tasks/command.ts`, and `server/tasks/fm-tasks.ts` stripping `FIRSTMATE_HOME` and `FIRSTMATE_TASKS` from the child env) for channel, task, and repository operations; it does not write those files or re-implement a rule (state derivation, what counts as landed, how a move is undone). Polling `firstmate.tasks.load` never creates the tasks folder on disk. `summary.md`, `notes.md` and a task's `files/` belong to agents, and are read leniently.
 
 - **Tasks location.** `config.tasksDir` defaults to `tasks/` beside the first mate's home (`resolveTasksRoot`), and refuses paths equal to or inside the home so tasks never inherit its `AGENTS.md`. Desks live at `desks/` beside `tasks/` (`resolveDesksRoot`). Before creating or launching a task, `server/tasks/ancestors.ts` and `fm-tasks` refuse any `AGENTS.md`, `CLAUDE.md`, or `.claude/CLAUDE.md` in ancestors of `tasks/`, `desks/`, or `$PASEO_HOME`, stopping below `$HOME`.
 - **Shared-project desks.** Each task agent runs in a `directory` workspace at `<desksRoot>/<id>/` containing `here.json` (`{"task","folder","channel"}`), grouped under one `"FirstMate Tasks"` Paseo project persisted in `config.tasksProjectId` (recovering cleanly if deleted). Do not use `managed_directory`: Paseo `0.22.4`'s plugin process omits `projectless_workspaces`.
@@ -835,6 +833,7 @@ Server code (`server/tasks/`) runs the command for channel and task reads and wr
 - **Retry & Paseo `CreationService` claims.** Paseo `0.22.4` permanently claims every attempted `agentId` even when provider `session.open` fails (`agent_id_conflict`). `launchStartingTaskUnlocked` adopts an existing live agent when found (crash recovery), and otherwise mints a fresh UUID so `fm-tasks task record-agent` moves the unclaimed id to `pastAgentIds`.
 - **Archived `<AgentChat>` guard.** `TaskPage` omits `<AgentChat>` on `done`, `cancelled`, `queued`, `moving`, failed `starting`, and archived/gone tasks: Paseo `0.22.4`'s shared footer renders `ArchivedAgentCallout` (enabled **Unarchive**) before checking `embed` `composer`.
 - **Paseo 0.22+ gate.** `server/cli.ts` (`daemonSupportsTasks`) checks `paseo --version` for `>= 0.22`, and `index.client.tsx` registers Tasks only when `hostHasAgentChat` is true. `TasksSidebarItem` stays hidden until the daemon confirms support.
+- **Repository clones are behind `config.useRepoClones` (default `false`).** While off, `prepareHome` writes the unchanged charter and skips creating `repos/`, `repo-files/` and `backups/`, the `firstmate.repos.*` RPCs refuse (and `list` returns `enabled: false`), and `worktree.create.after` does nothing. While on, `templates/parts/repo-clones.md` is appended to `AGENTS.md`, `worktree.create.after` copies `<home>/repo-files/<name>/` into new trusted worktrees of `<home>/repos/<name>` (refusing symlinks and `.git`, never overwriting existing files), and `legacyHomeMustStay` also protects a legacy home whose `repos/` holds clones.
 
 - **Paseo stays outside it.** The command takes facts it cannot know (`--runtime`, `--agents-idle`,
   `--quiet`, `--mover-stopped`) and never creates or stops anything in Paseo. `task done` and `cancel`

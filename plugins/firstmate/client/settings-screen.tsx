@@ -161,6 +161,20 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
             }}
           />
         </SettingsSection>
+        <SettingsSection title="Repositories">
+          <SettingsSwitch
+            label="Use repository clones in repos/"
+            hint="Off keeps the first mate on Paseo's project list, as today. On uses data/projects.md with one clone per repository in repos/, copies repo-files/<name>/ into new worktrees, and lands local-only branches under a lock with a backup bundle."
+            value={current?.useRepoClones === true}
+            disabled={busy || current === null}
+            onValueChange={(value) =>
+              apply(
+                { useRepoClones: value },
+                value ? "Using repository clones in repos/." : "Using Paseo's project list.",
+              )
+            }
+          />
+        </SettingsSection>
       </SettingsGroup>
 
       <SettingsGroup title="The crew">

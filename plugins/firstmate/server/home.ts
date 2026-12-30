@@ -41,6 +41,8 @@ import type { BacklogItem, FirstmateConfig, Project, Suggestion } from "../share
 import { parseBacklog } from "./backlog";
 import { renderCharter } from "./charter";
 import { syncCharter } from "./charter-file";
+import { daemonSupportsTasks } from "./cli";
+import { resolveTasksRoot } from "./config";
 import { FileChangedError, readTextFile, replaceTextIfUnchanged, writeTextFile, type WriteHooks } from "./files";
 import { parseDismissed, parseSuggestions, withDismissal, withoutSuggestion } from "./suggestions";
 import { fmTasksPath } from "./tasks/fm-tasks";
@@ -83,7 +85,11 @@ async function writeIfMissing(path: string, content: string): Promise<void> {
  * (`charter-file.ts`) and the built-in watches with theirs (`watch-files.ts`), and renders `AGENTS.md`
  * from the charter with the current config.
  */
-export async function prepareHome(home: string, config: FirstmateConfig): Promise<void> {
+export async function prepareHome(
+  home: string,
+  config: FirstmateConfig,
+  options: { tasksSupported?: boolean } = {},
+): Promise<void> {
   await mkdir(join(home, "data"), { recursive: true });
   await mkdir(join(home, "projects"), { recursive: true });
   const useRepoClones = config.useRepoClones === true;
@@ -94,6 +100,8 @@ export async function prepareHome(home: string, config: FirstmateConfig): Promis
   }
   const charter = await syncCharter(home);
   const fmTasks = useRepoClones ? await fmTasksPath() : undefined;
+  const tasksSupported = options.tasksSupported ?? (await daemonSupportsTasks());
+  const tasksRoot = tasksSupported ? resolveTasksRoot({ ...config, home }) : undefined;
   await writeFile(
     join(home, TEMPLATES.agents),
     await renderCharter(
@@ -103,6 +111,7 @@ export async function prepareHome(home: string, config: FirstmateConfig): Promis
         crewModeId: config.crewModeId,
         useRepoClones,
         ...(fmTasks === undefined ? {} : { fmTasks }),
+        ...(tasksRoot === undefined ? {} : { tasksRoot }),
       },
       charter.template,
     ),

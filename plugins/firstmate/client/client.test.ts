@@ -93,10 +93,15 @@ describe("transcriptRows", () => {
     expect(transcriptRows([entry({ type: "compaction", status: "loading" }, 2)])[0]?.text).toBe("Compacting context…");
   });
 
-  it("recognises both envelopes and nothing else", () => {
+  it("recognises injected envelopes and nothing else", () => {
     expect(injectedSummary("<firstmate-board>\nThe captain spoke to crewmate a1.\n</firstmate-board>")).toBe(
       "The captain spoke to crewmate a1.",
     );
+    expect(
+      injectedSummary(
+        "<firstmate-tasks-request>\nTasks request req.json (create-task): ok.\n</firstmate-tasks-request>",
+      ),
+    ).toBe("Tasks request req.json (create-task): ok.");
     expect(injectedSummary("please look at <paseo-system>")).toBeNull();
   });
 

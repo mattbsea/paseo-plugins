@@ -57,6 +57,18 @@ def _runtime(args):
     return None if args.runtime is None else records.parse_runtime(_input(args.runtime))
 
 
+def _overview(store, runtime):
+    ch = channels.listing(store)
+    tk = tasks.listing(store, None, False, runtime)
+    return {
+        "channels": ch["channels"],
+        "tasks": tk["tasks"],
+        "needsUser": tk["needsUser"],
+        "brokenChannels": ch["broken"],
+        "brokenTasks": tk["broken"],
+    }
+
+
 def _data(text):
     if text is None:
         return {}
@@ -104,6 +116,13 @@ def build_parser():
 
     command(top, "init", "make the tasks folder and the general channel", lambda a: channels.init(_store(a)))
     command(top, "check", "report broken records", lambda a: check.run(_store(a)))
+    command(
+        top,
+        "overview",
+        "every channel and task in one call",
+        lambda a: _overview(_store(a), _runtime(a)),
+        runtime,
+    )
 
     channel = group("channel", "create, rename, archive and delete channels")
     command(channel, "list", "every channel", lambda a: channels.listing(_store(a)))

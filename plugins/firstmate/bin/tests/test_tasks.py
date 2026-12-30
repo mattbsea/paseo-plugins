@@ -276,6 +276,12 @@ class Tasks(Case):
         only = self.fm("task", "list", "--channel", "garden")["tasks"]
         self.assertEqual([(t["id"], t["detail"]) for t in only], [(asks, "Which hose?")])
         self.assertEqual(only[0]["summary"]["actions"], [{"label": "Drip", "prompt": "Use drip"}])
+        overview = self.fm("overview")
+        self.assertEqual([c["slug"] for c in overview["channels"]], ["garden", "general"])
+        self.assertEqual([t["id"] for t in overview["tasks"]], [asks, review, quiet])
+        self.assertEqual(overview["needsUser"], 2)
+        self.assertEqual([b["id"] for b in overview["brokenTasks"]], [broken])
+        self.assertEqual(overview["brokenChannels"], [])
         self.fails(3, "task", "list", "--channel", "nowhere")
 
     def test_odd_lines_in_agent_and_history_files_break_nothing(self):

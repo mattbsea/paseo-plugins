@@ -11,6 +11,12 @@ read before you move.
 
 ### Added
 
+- **First mate Tasks integration** (Paseo 0.22+):
+  - **`.index.md` writer (`server/tasks/index-file.ts`):** atomically writes `<tasksRoot>/.index.md` whenever `tasksRoot` exists (never creating it when uninitialized), highlighting **Needs you** and **To review** first, then active channels and every task.
+  - **`.requests/` queue processor (`server/tasks/requests.ts`):** watches/sweeps `<tasksRoot>/.requests/*.json` idempotently with atomic `.result.json` replies, symlink/traversal/malformed-JSON guards, and strict allowlist (`create-channel`, `rename-channel`, `archive-channel`, `create-task`, `move-task` returning a clean step-9 refusal until wired, and `add-repo` forwarded with single-line quoted untrusted fields). Explicitly refuses `done`, `cancel`, `delete`, and unknown actions, and notifies `requesterAgentId` only when it is the configured live first mate or a live task agent owned by a non-closed task record (waiting while mid-turn).
+  - **Channel `notes.md`:** exposed read-only on `TaskDetail` and `TaskPage`, untouched by channel rename/edit/archive; `.requests/` marked read-only in the Files view.
+  - **First mate charter block (`templates/parts/tasks.md`):** appended when Paseo supports Tasks (0.22+) without modifying `templates/data/charter.md`, covering `.index.md`, `.requests/`, Decision 3a offer-before-creating, task-agent boundaries, `add-repo` approval, and Bearings **Captain's Call**.
+  - **Envelope folding & activity filtering:** `<firstmate-tasks-request>` envelopes fold in the FirstMate chat transcript and are skipped as user messages in task `activity.jsonl`.
 - **Repository clones, `repo-files/` and local-only safety behind a setting** (*Use repository clones in `repos/`*, off by default). While off, nothing about today's behaviour changes. While on, the plugin creates `repos/`, `repo-files/` and `backups/`, appends the repository-clones instructions to `AGENTS.md`, copies `repo-files/<name>/` into new trusted worktrees via `worktree.create.after`, and exposes `firstmate.repos.*` RPCs backed by `bin/fm-tasks` (locked fetch, locked local-only fast-forward landing to the approved commit with a backup bundle, leftovers inspection, and safe worktree checks/removal).
 - **Task creation, desks, charter injection, and live task chat** (Paseo 0.22+):
   - **Add a task…** at the bottom of the Tasks list (channel chip defaulting to the viewed channel or General, **Later** toggle, immediate selection/opening of the created task, auto-initializing `tasks/` if needed).

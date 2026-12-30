@@ -26,7 +26,7 @@ export type TranscriptRow =
   | { key: string; kind: "error"; text: string };
 
 /** Envelopes a message is wrapped in when it did not come from the captain. */
-const ENVELOPES = ["paseo-system", "firstmate-board"] as const;
+const ENVELOPES = ["paseo-system", "firstmate-board", "firstmate-tasks-request"] as const;
 
 /**
  * A watch message — `<firstmate-watch name=… ran=…>` blocks one after another, a

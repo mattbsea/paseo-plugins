@@ -33,7 +33,9 @@ compile time. This file covers only what is specific to `firstmate`.
 | `server/crew-seen.ts`         | Clears a crewmate's "finished" flag once a later first-mate turn has completed.            |
 | `server/watches.ts`           | The watch runner: the minute timer, runs, the queue, `<firstmate-watch>` notes, `watches.json`. |
 | `server/watch-service.ts`     | The runner wired to Paseo: the kept Paseo handle, delivery to the first mate, the on/off switch. |
-| `bin/fm-tasks`, `bin/fm_tasks/` | The Tasks command, in Python: records, moves, clones and the git safety rules. Nothing in the plugin calls it yet; see *Tasks records have one writer*. |
+| `bin/fm-tasks`, `bin/fm_tasks/` | The Tasks command, in Python: records, moves, clones and the git safety rules; called by `server/tasks/`. See *Tasks records have one writer*. |
+| `shared/tasks.ts`, `server/tasks/` | Tasks RPC contracts, `fm-tasks` runner, read-only task detail and file preview, gated on Paseo 0.22+. |
+| `client/tasks/` | The Tasks sidebar item (with `Needs you + To review` badge), channel list, new/rename/archive channel modals, and read-only task page over task folders. |
 | `server/watch-files.ts`       | `watches/`: which files are watches, their `schedule:` line, seeding the built-ins.        |
 | `server/watch-schedule.ts`    | A crontab line → `Schedule`, and whether a local minute matches it. Pure.                  |
 | `server/watch-run.ts`         | One script run: its own process group, a timeout, stdout capped, stderr's tail.           |
@@ -822,9 +824,12 @@ all, so a lost connection keeps them; a failed send puts them back unless someth
 ## Tasks records have one writer: `fm-tasks`
 
 `channel.md`, `task.json`, `log.md` and `activity.jsonl` are written by `bin/fm-tasks` and nothing else.
-Server code that manages tasks runs the command; it does not write those files or re-implement a rule
-(state derivation, what counts as landed, how a move is undone). `summary.md`, `notes.md` and a task's
+Server code (`server/tasks/`) runs the command for channel and task reads and writes; it does not write those files or re-implement a rule
+(state derivation, what counts as landed, how a move is undone). Polling `firstmate.tasks.load` never creates the tasks folder on disk. `summary.md`, `notes.md` and a task's
 `files/` belong to agents, and are read leniently.
+
+- **Tasks location.** `config.tasksDir` defaults to `tasks/` beside the first mate's home (`resolveTasksRoot`), and refuses paths equal to or inside the home so tasks never inherit its `AGENTS.md`.
+- **Paseo 0.22+ gate.** `server/cli.ts` (`daemonSupportsTasks`) checks `paseo --version` for `>= 0.22`, and `index.client.tsx` registers Tasks only when `hostHasAgentChat` is true. `TasksSidebarItem` stays hidden until the daemon confirms support.
 
 - **Paseo stays outside it.** The command takes facts it cannot know (`--runtime`, `--agents-idle`,
   `--quiet`, `--mover-stopped`) and never creates or stops anything in Paseo. `task done` and `cancel`

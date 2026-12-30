@@ -152,3 +152,34 @@ export async function renameProject(projectId: string, name: string): Promise<vo
   );
   if (result.code !== 0) throw new Error(`paseo project rename failed: ${cliError(result)}`);
 }
+
+/** Whether a `paseo --version` string is 0.22 or newer, the first release with managed workspaces. */
+export function supportsTasksVersion(raw: string): boolean {
+  const match = raw.trim().match(/^v?(\d+)\.(\d+)/);
+  if (match === null) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  if (!Number.isFinite(major) || !Number.isFinite(minor)) return false;
+  return major > 0 || minor >= 22;
+}
+
+let tasksVersionSupported: Promise<boolean> | null = null;
+
+/** Checks `paseo --version` once per process; returns false if the CLI is missing or older than 0.22. */
+export function daemonSupportsTasks(): Promise<boolean> {
+  tasksVersionSupported ??= (async () => {
+    const cli = await paseoCli();
+    if (cli === null) return false;
+    try {
+      const result = await spawnCli(cli, ["--version"], CLI_TIMEOUT_MS);
+      if (result.code !== 0) return false;
+      return supportsTasksVersion(result.stdout);
+    } catch {
+      return false;
+    }
+  })().then((ok) => {
+    if (!ok) tasksVersionSupported = null;
+    return ok;
+  });
+  return tasksVersionSupported;
+}

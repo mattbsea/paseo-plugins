@@ -2,11 +2,15 @@ import { stopChatDrafts } from "./client/chat-drafts";
 import type { PluginClientContext, PluginWorkspaceCommandContext } from "@getpaseo/plugin/client";
 
 import { FleetSurface, bindSettingsOpener } from "./client/fleet";
+import { hostHasAgentChat } from "./client/host-chat";
 import { AgentPanel, WorkspacePanel } from "./client/panels";
 import { ParleyPill, hostHasComposerPill } from "./client/parley-pill";
 import { FLEET_SCREEN_ID } from "./client/screen";
 import { SettingsScreen } from "./client/settings-screen";
 import { FleetSidebarItem } from "./client/sidebar";
+import { TASKS_SCREEN_ID } from "./client/tasks/format";
+import { TasksScreen } from "./client/tasks/screen";
+import { TasksSidebarItem } from "./client/tasks/sidebar";
 import { askMate, askMateCommand, type MateCommand } from "./shared/fleet";
 
 type CommandRpc = PluginWorkspaceCommandContext["rpc"];
@@ -35,6 +39,20 @@ export default function contribute(client: PluginClientContext) {
     client.openSettings(id);
   });
   client.addSidebarHeaderItem({ id: FLEET_SCREEN_ID, title: "FirstMate", Component: FleetSidebarItem });
+  if (hostHasAgentChat) {
+    client.addScreen({ id: TASKS_SCREEN_ID, title: "Tasks", Component: TasksScreen });
+    client.addSidebarHeaderItem({ id: TASKS_SCREEN_ID, title: "Tasks", Component: TasksSidebarItem });
+    client.addCommandCenterItem({
+      id: "open-tasks",
+      title: "Open Tasks",
+      icon: "ListChecks",
+      keywords: ["firstmate", "tasks", "channels"],
+      context: "global",
+      onSelect({ openScreen }) {
+        openScreen({ screenId: TASKS_SCREEN_ID });
+      },
+    });
+  }
   client.addSettingsScreen({ id: "firstmate", title: "FirstMate", icon: "Ship", Component: SettingsScreen });
 
   // Parley in the host composer of the first mate's own tab; absent on a Paseo older than 0.21.

@@ -2,7 +2,7 @@ import { readChatDraft, writeChatDraft } from "./server/drafts";
 import { readChatDraft as readChatDraftRpc, writeChatDraft as writeChatDraftRpc } from "./shared/drafts";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 
-import { migrateLegacyFiles, readFirstmateConfig, resolveHome, updateFirstmateConfig } from "./server/config";
+import { migrateLegacyFiles, readFirstmateConfig, resolveHome, resolveTasksRoot, updateFirstmateConfig } from "./server/config";
 import { nameHomeOnce } from "./server/home-name";
 import {
   CaptainSteers,
@@ -53,6 +53,7 @@ import {
 } from "./shared/fleet";
 import { findHomeFiles, listHomeFiles, readHomeFile, writeHomeFile } from "./shared/files";
 import { startWatches } from "./server/watch-service";
+import { registerTasks } from "./server/tasks/service";
 import { displaySettings } from "./shared/settings";
 
 export default function contribute(server: PluginServerContext) {
@@ -66,7 +67,7 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(readConfig, async () => {
     const config = await readFirstmateConfig();
-    return { config, resolvedHome: resolveHome(config) };
+    return { config, resolvedHome: resolveHome(config), resolvedTasks: resolveTasksRoot(config) };
   });
   server.handle(writeConfig, async (patch) => {
     const config = await updateFirstmateConfig(patch);
@@ -74,7 +75,7 @@ export default function contribute(server: PluginServerContext) {
     // The charter names the crew's model, so a saved change reaches the file
     // at once; a home nobody has launched in yet is left for the launch.
     if (await isHomeReady(home)) await prepareHome(home, config);
-    return { config, resolvedHome: home };
+    return { config, resolvedHome: home, resolvedTasks: resolveTasksRoot(config) };
   });
 
   server.handle(loadFleetRpc, async (_input, { paseo }) => {
@@ -155,6 +156,7 @@ export default function contribute(server: PluginServerContext) {
   // Storage lives on the host; registering the definition is what makes the
   // board's `useSettings` reads and writes valid for this installation.
   server.registerSettings(displaySettings);
+  registerTasks(server, readFirstmateConfig);
 
   const unregisterRelay = registerSteerRelay(server, steers, readFirstmateConfig);
   // A crewmate whose finish the first mate has been told about leaves Paseo's "Ready to review"; see server/crew-seen.ts.

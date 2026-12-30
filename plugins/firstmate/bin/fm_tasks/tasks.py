@@ -16,7 +16,7 @@ from .common import (
     write_text,
 )
 
-INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md")
+INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md", os.path.join(".claude", "CLAUDE.md"))
 
 _STATE_ORDER = ("needs-you", "to-review", "working", "waiting", "paused", "queued", "done", "cancelled")
 _NEEDS_USER = ("needs-you", "to-review")
@@ -24,11 +24,16 @@ _NEEDS_USER = ("needs-you", "to-review")
 _TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T")
 
 
-def instruction_files(root):
-    """Instruction files a harness would pick up from a task folder's parents."""
+def instruction_files(root, user_home=None):
+    """Instruction files a harness would pick up from a task folder's parents, stopping below $HOME."""
     found = []
     folder = os.path.abspath(root)
+    stop_at = os.path.abspath(user_home if user_home is not None else os.path.expanduser("~"))
+    home_prefix = stop_at if stop_at == os.sep else stop_at + os.sep
+    under_home = folder == stop_at or folder.startswith(home_prefix)
     while True:
+        if under_home and folder == stop_at:
+            return found
         found.extend(
             os.path.join(folder, name)
             for name in INSTRUCTION_FILES

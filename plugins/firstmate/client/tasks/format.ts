@@ -1,0 +1,268 @@
+/**
+ * Pure formatting, grouping, and filtering rules for the Tasks screens.
+ */
+import type { PluginTheme } from "@getpaseo/plugin";
+
+import type { Channel, TaskListItem, TaskShownState } from "../../shared/tasks";
+
+export const TASKS_SCREEN_ID = "tasks";
+export const GENERAL_CHANNEL_SLUG = "general";
+
+const CHANNEL_ORDER_STATES: readonly TaskShownState[] = ["working", "waiting", "paused", "queued"];
+const CLOSED_STATES = new Set<TaskShownState>(["done", "cancelled"]);
+
+export function previewChannelSlug(name: string): string {
+  const words = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter((word) => word !== "");
+  return words.join("-").slice(0, 40).replace(/-+$/, "");
+}
+
+export function taskStateLabel(state: TaskShownState): string {
+  switch (state) {
+    case "needs-you":
+      return "Needs you";
+    case "to-review":
+      return "To review";
+    case "working":
+      return "Working";
+    case "waiting":
+      return "Waiting";
+    case "paused":
+      return "Paused";
+    case "queued":
+      return "Queued";
+    case "done":
+      return "Done";
+    case "cancelled":
+      return "Cancelled";
+  }
+}
+
+export function taskStateTone(theme: PluginTheme, state: TaskShownState): string {
+  switch (state) {
+    case "needs-you":
+      return theme.colors.statusWarning;
+    case "to-review":
+      return theme.colors.statusSuccess;
+    case "working":
+      return theme.colors.accent;
+    default:
+      return theme.colors.foregroundMuted;
+  }
+}
+
+export function taskStateIcon(state: TaskShownState): string {
+  switch (state) {
+    case "needs-you":
+      return "AlertCircle";
+    case "to-review":
+      return "CircleDot";
+    case "working":
+      return "Loader";
+    case "waiting":
+    case "paused":
+      return "PauseCircle";
+    case "queued":
+      return "CircleDashed";
+    case "done":
+      return "CheckCircle2";
+    case "cancelled":
+      return "XCircle";
+  }
+}
+
+/** Compact age label for list rows: "now", "12m", "2h", "3d". */
+export function shortAge(iso: string, now: number = Date.now()): string {
+  const then = Date.parse(iso);
+  if (Number.isNaN(then)) return "";
+  const seconds = Math.max(0, Math.round((now - then) / 1000));
+  if (seconds < 45) return "now";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 36) return `${hours}h`;
+  return `${Math.round(hours / 24)}d`;
+}
+
+/** HH:MM clock label for update rows, falling back to date when older than today. */
+export function updateTimeLabel(iso: string, now: number = Date.now()): string {
+  const then = Date.parse(iso);
+  if (Number.isNaN(then)) return "";
+  const date = new Date(then);
+  const today = new Date(now);
+  if (
+    date.getFullYear() === today.getFullYear() &&
+    date.getMonth() === today.getMonth() &&
+    date.getDate() === today.getDate()
+  ) {
+    const hours = String(date.getHours()).padStart(2, "0");
+    const minutes = String(date.getMinutes()).padStart(2, "0");
+    return `${hours}:${minutes}`;
+  }
+  return `${date.getMonth() + 1}/${date.getDate()}`;
+}
+
+export function isTaskOpen(task: Pick<TaskListItem, "lifecycle">): boolean {
+  return task.lifecycle !== "done" && task.lifecycle !== "cancelled";
+}
+
+export interface ChannelGroup {
+  channel: Channel;
+  /** Every non-closed task matching the filter in this channel, including ones hoisted to the top. */
+  openCount: number;
+  /** Tasks shown in the channel section (Working, Waiting, Paused, Queued). */
+  visibleTasks: TaskListItem[];
+  /** Closed tasks (Done, Cancelled), folded by default. */
+  doneTasks: TaskListItem[];
+}
+
+export interface GroupedTasks {
+  activeChannels: Channel[];
+  archivedChannels: Channel[];
+  selectedChannel: Channel | null;
+  needsYou: TaskListItem[];
+  toReview: TaskListItem[];
+  channelGroups: ChannelGroup[];
+  totalMatched: number;
+}
+
+function newestFirst(a: TaskListItem, b: TaskListItem): number {
+  return b.updatedAt.localeCompare(a.updatedAt);
+}
+
+function sortActiveChannels(channels: readonly Channel[]): Channel[] {
+  const nonGeneral = channels.filter((channel) => channel.slug !== GENERAL_CHANNEL_SLUG);
+  const general = channels.filter((channel) => channel.slug === GENERAL_CHANNEL_SLUG);
+  return [...nonGeneral, ...general];
+}
+
+export function groupTasksList(input: {
+  channels: readonly Channel[];
+  tasks: readonly TaskListItem[];
+  channelFilter: string | null;
+  searchQuery: string;
+}): GroupedTasks {
+  const { channels, tasks, channelFilter } = input;
+  const needle = input.searchQuery.trim().toLowerCase();
+
+  const activeChannels = sortActiveChannels(channels.filter((channel) => !channel.archived));
+  const archivedChannels = channels.filter((channel) => channel.archived);
+  const selectedChannel =
+    channelFilter === null ? null : (channels.find((channel) => channel.slug === channelFilter) ?? null);
+
+  const visibleChannelSlugs = new Set(
+    selectedChannel !== null ? [selectedChannel.slug] : activeChannels.map((channel) => channel.slug),
+  );
+
+  const matched = tasks.filter((task) => {
+    if (!visibleChannelSlugs.has(task.channel)) return false;
+    if (needle !== "" && !task.title.toLowerCase().includes(needle)) return false;
+    return true;
+  });
+
+  const needsYou = matched.filter((task) => task.state === "needs-you").sort(newestFirst);
+  const toReview = matched.filter((task) => task.state === "to-review").sort(newestFirst);
+
+  const shownChannels = selectedChannel !== null ? [selectedChannel] : activeChannels;
+  const channelGroups: ChannelGroup[] = [];
+  for (const channel of shownChannels) {
+    const inChannel = matched.filter((task) => task.channel === channel.slug);
+    if (needle !== "" && selectedChannel === null && inChannel.length === 0) continue;
+    const openCount = inChannel.filter(isTaskOpen).length;
+    const visibleTasks = inChannel
+      .filter((task) => CHANNEL_ORDER_STATES.includes(task.state))
+      .sort((a, b) => {
+        const orderDiff = CHANNEL_ORDER_STATES.indexOf(a.state) - CHANNEL_ORDER_STATES.indexOf(b.state);
+        return orderDiff !== 0 ? orderDiff : newestFirst(a, b);
+      });
+    const doneTasks = inChannel.filter((task) => CLOSED_STATES.has(task.state)).sort(newestFirst);
+    channelGroups.push({ channel, openCount, visibleTasks, doneTasks });
+  }
+
+  return {
+    activeChannels,
+    archivedChannels,
+    selectedChannel,
+    needsYou,
+    toReview,
+    channelGroups,
+    totalMatched: matched.length,
+  };
+}
+
+export interface ChannelCounts {
+  open: number;
+  needsYou: number;
+  toReview: number;
+  done: number;
+}
+
+export function channelCounts(tasks: readonly TaskListItem[], slug: string): ChannelCounts {
+  let open = 0;
+  let needsYou = 0;
+  let toReview = 0;
+  let done = 0;
+  for (const task of tasks) {
+    if (task.channel !== slug) continue;
+    if (isTaskOpen(task)) open += 1;
+    if (task.state === "needs-you") needsYou += 1;
+    else if (task.state === "to-review") toReview += 1;
+    else if (CLOSED_STATES.has(task.state)) done += 1;
+  }
+  return { open, needsYou, toReview, done };
+}
+
+export function formatChannelCounts(counts: ChannelCounts): string {
+  const parts: string[] = [];
+  if (counts.open > 0 && counts.open !== counts.needsYou + counts.toReview) parts.push(`${counts.open} open`);
+  if (counts.needsYou > 0) parts.push(`${counts.needsYou} needs you`);
+  if (counts.toReview > 0) parts.push(`${counts.toReview} to review`);
+  if (counts.done > 0) parts.push(`${counts.done} done`);
+  return parts.length === 0 ? "No tasks" : parts.join(" · ");
+}
+
+export interface SiblingTask {
+  task: TaskListItem;
+  sameRepo: boolean;
+}
+
+export function otherChannelTasks(task: TaskListItem, allTasks: readonly TaskListItem[]): SiblingTask[] {
+  const myRepos = new Set((task.summary?.repos ?? []).map((repo) => repo.name.toLowerCase()));
+  return allTasks
+    .filter((other) => other.id !== task.id && other.channel === task.channel)
+    .sort((a, b) => {
+      const openDiff = Number(isTaskOpen(b)) - Number(isTaskOpen(a));
+      return openDiff !== 0 ? openDiff : newestFirst(a, b);
+    })
+    .map((other) => ({
+      task: other,
+      sameRepo:
+        myRepos.size > 0 && (other.summary?.repos ?? []).some((repo) => myRepos.has(repo.name.toLowerCase())),
+    }));
+}
+
+export function taskModelLabel(task: Pick<TaskListItem, "provider" | "model">): string | null {
+  if (task.provider !== null && task.model !== null) return `${task.provider}/${task.model}`;
+  return task.model ?? task.provider;
+}
+
+export function isMarkdownFile(path: string): boolean {
+  return /\.(md|markdown)$/i.test(path);
+}
+
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function taskStatusSubtitle(task: TaskListItem): string {
+  const label = taskStateLabel(task.state);
+  if (task.state === "queued") return task.detail ? `${label} · ${task.detail}` : `${label} · Starts when you say`;
+  if (task.detail) return `${label} · ${task.detail}`;
+  return label;
+}

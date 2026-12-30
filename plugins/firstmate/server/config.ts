@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { FirstmateConfigSchema, type FirstmateConfig } from "../shared/fleet";
 import { dataPath, legacyPluginDir, migrateLegacyData } from "./data-dir";
@@ -39,6 +39,49 @@ export function resolveHome(config: FirstmateConfig): string {
     throw new Error(`The first mate's home must be an absolute path, not "${configured}".`);
   }
   return resolve(configured);
+}
+
+/**
+ * Where task channels and folders live: `tasks/` beside the first mate's home
+ * by default, or the path the config names (with `~` expanded). Refused if
+ * relative, or if equal to or inside the home, so tasks never inherit its
+ * `AGENTS.md`.
+ */
+export function resolveTasksRoot(config: FirstmateConfig): string {
+  const home = resolveHome(config);
+  const configured = config.tasksDir.trim();
+  if (configured === "") return join(dirname(home), "tasks");
+  let expanded: string;
+  if (configured === "~") expanded = homedir();
+  else if (configured.startsWith("~/")) expanded = join(homedir(), configured.slice(2));
+  else if (!isAbsolute(configured)) {
+    throw new Error(`The tasks directory must be an absolute path, not "${configured}".`);
+  } else expanded = configured;
+  const tasksRoot = resolve(expanded);
+  const rel = relative(home, tasksRoot);
+  if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) {
+    throw new Error(
+      "The tasks directory must sit outside the first mate's home, so tasks do not inherit its AGENTS.md.",
+    );
+  }
+  return tasksRoot;
+}
+
+/**
+ * Where task agents' desk working directories live: `desks/` beside `tasks/`.
+ * Refused if equal to or inside the home so task agents never inherit its `AGENTS.md`.
+ */
+export function resolveDesksRoot(config: FirstmateConfig): string {
+  const home = resolveHome(config);
+  const tasksRoot = resolveTasksRoot(config);
+  const desksRoot = resolve(join(dirname(tasksRoot), "desks"));
+  const rel = relative(home, desksRoot);
+  if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) {
+    throw new Error(
+      "The desks directory must sit outside the first mate's home, so task agents do not inherit its AGENTS.md.",
+    );
+  }
+  return desksRoot;
 }
 
 /**
@@ -162,11 +205,20 @@ export function updateFirstmateConfig(patch: FirstmateConfigPatch): Promise<Firs
 }
 
 async function applyConfigPatch(patch: FirstmateConfigPatch): Promise<FirstmateConfig> {
+  if (patch.tasksLimit !== undefined && (!Number.isInteger(patch.tasksLimit) || patch.tasksLimit < 1)) {
+    throw new Error("Tasks working at once must be a whole number of 1 or more.");
+  }
   const defined = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
   const previous = await readFirstmateConfig();
   const next = FirstmateConfigSchema.parse({ ...previous, ...defined });
-  // Validated before it is saved, so a relative home is refused rather than stored.
+  // Validated before it is saved, so a relative home, bad tasksDir, or invalid task settings are refused rather than stored.
   const home = resolveHome(next);
+  resolveTasksRoot(next);
+  resolveDesksRoot(next);
+  const tasksProvider = next.tasksProvider.trim();
+  if (tasksProvider !== "" && tasksProvider.split("/")[0] === "cheapskate") {
+    throw new Error('Tasks cannot run directly on Cheapskate; choose "Same as the first mate" or a real model.');
+  }
   // The board reads the home the config names, and a running first mate keeps
   // writing the one it was launched in; moving it under one would show an
   // empty backlog while the real one carried on out of sight.

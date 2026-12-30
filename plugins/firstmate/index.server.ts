@@ -2,7 +2,7 @@ import { readChatDraft, writeChatDraft } from "./server/drafts";
 import { readChatDraft as readChatDraftRpc, writeChatDraft as writeChatDraftRpc } from "./shared/drafts";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 
-import { migrateLegacyFiles, readFirstmateConfig, resolveHome, updateFirstmateConfig } from "./server/config";
+import { migrateLegacyFiles, readFirstmateConfig, resolveHome, resolveTasksRoot, updateFirstmateConfig } from "./server/config";
 import { nameHomeOnce } from "./server/home-name";
 import {
   CaptainSteers,
@@ -14,7 +14,7 @@ import {
 } from "./server/crew";
 import { registerCrewSeen } from "./server/crew-seen";
 import { ReportCache, loadFleet, readAgentTools } from "./server/fleet";
-import { findFiles, listDirectory, readTextFile, requireHome, writeTextFile } from "./server/files";
+import { findFiles, listDirectory, readTextFile, requireHome, requireTasksRoot, assertEditableTasksPath, writeTextFile } from "./server/files";
 import { CHARTER_FILE, NEW_CHARTER_FILE, acknowledgeCharter, writeNewCharter } from "./server/charter-file";
 import { isHomeReady, prepareHome, removeSuggestion } from "./server/home";
 import {
@@ -55,6 +55,8 @@ import { findHomeFiles, listHomeFiles, readHomeFile, writeHomeFile } from "./sha
 import { registerRepoFiles } from "./server/tasks/repo-files";
 import { registerRepoHandlers } from "./server/tasks/repos";
 import { startWatches } from "./server/watch-service";
+import { validateTaskSettingsOnSave } from "./server/tasks/model";
+import { registerTasks } from "./server/tasks/service";
 import { displaySettings } from "./shared/settings";
 
 export default function contribute(server: PluginServerContext) {
@@ -65,18 +67,30 @@ export default function contribute(server: PluginServerContext) {
   const steers = new CaptainSteers();
   // The scripts in the home's watches/ folder, run on their schedules; see server/watches.ts.
   const watches = startWatches(server, readFirstmateConfig);
+  const tasks = registerTasks(server, readFirstmateConfig);
 
   server.handle(readConfig, async () => {
     const config = await readFirstmateConfig();
-    return { config, resolvedHome: resolveHome(config) };
+    return { config, resolvedHome: resolveHome(config), resolvedTasks: resolveTasksRoot(config) };
   });
-  server.handle(writeConfig, async (patch) => {
+  server.handle(writeConfig, async (patch, { paseo }) => {
+    if (patch.tasksProvider !== undefined || patch.tasksModeId !== undefined) {
+      const previous = await readFirstmateConfig();
+      const defined = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
+      const candidate = { ...previous, ...defined };
+      await validateTaskSettingsOnSave(paseo, candidate);
+    }
     const config = await updateFirstmateConfig(patch);
     const home = resolveHome(config);
     // The charter names the crew's model, so a saved change reaches the file
     // at once; a home nobody has launched in yet is left for the launch.
     if (await isHomeReady(home)) await prepareHome(home, config);
-    return { config, resolvedHome: home };
+    if (patch.tasksLimit !== undefined) {
+      void tasks.drainQueue(paseo).catch((error: unknown) => {
+        console.warn("[firstmate] queue drain after tasksLimit change failed:", error);
+      });
+    }
+    return { config, resolvedHome: home, resolvedTasks: resolveTasksRoot(config) };
   });
 
   server.handle(loadFleetRpc, async (_input, { paseo }) => {
@@ -125,20 +139,29 @@ export default function contribute(server: PluginServerContext) {
     agentId: await relaunchCrew(paseo, agentId, note),
   }));
 
-  // The home as files, for the panel's file view. Confined to the home; see server/files.ts.
+  // The home and tasks folders as files, for the panel's file view. Confined to their roots; see server/files.ts.
   async function home(): Promise<string> {
     return requireHome(resolveHome(await readFirstmateConfig()));
   }
-  server.handle(listHomeFiles, async ({ path }) => {
-    const root = await home();
-    return { home: root, ...(await listDirectory(root, path)) };
+  async function fileRoot(root: "home" | "tasks"): Promise<string> {
+    if (root === "tasks") return requireTasksRoot(resolveTasksRoot(await readFirstmateConfig()));
+    return home();
+  }
+  server.handle(listHomeFiles, async ({ root, path }) => {
+    const dir = await fileRoot(root);
+    return { home: dir, ...(await listDirectory(dir, path)) };
   });
-  server.handle(readHomeFile, async ({ path }) => readTextFile(await home(), path));
-  server.handle(findHomeFiles, async ({ paths }) => ({ files: await findFiles(await home(), paths) }));
-  server.handle(writeHomeFile, async (input) => {
-    const written = await writeTextFile(await home(), input);
+  server.handle(readHomeFile, async ({ root, path }) => readTextFile(await fileRoot(root), path));
+  server.handle(findHomeFiles, async ({ paths }) => {
+    const config = await readFirstmateConfig();
+    const tasksRoot = resolveTasksRoot(config);
+    return { files: await findFiles(await requireHome(resolveHome(config)), paths, { tasks: tasksRoot }) };
+  });
+  server.handle(writeHomeFile, async ({ root, ...input }) => {
+    if (root === "tasks") assertEditableTasksPath(input.path);
+    const written = await writeTextFile(await fileRoot(root), input);
     // The charter's source, saved in the panel, reaches AGENTS.md at once rather than at the next reload.
-    if (written.path === CHARTER_FILE) await refreshCharter();
+    if (root === "home" && written.path === CHARTER_FILE) await refreshCharter();
     return written;
   });
 
@@ -176,6 +199,7 @@ export default function contribute(server: PluginServerContext) {
     unregisterRelay();
     unregisterCrewSeen();
     unregisterRepoFiles();
+    tasks.stop();
     watches.stop();
   };
 }

@@ -1,10 +1,279 @@
 /**
- * Contracts for FirstMate Tasks repository operations: clones under `<home>/repos/`,
- * local-only landing under a lock with a backup bundle, leftover inspection, and
- * worktree safety checks. All executed through `bin/fm-tasks` behind `useRepoClones`.
+ * RPC contracts and record shapes for FirstMate Tasks (channels, tasks,
+ * repository clones under `<home>/repos/`, local-only landing under a lock
+ * with a backup bundle, leftover inspection, and worktree safety checks).
+ *
+ * Every channel, task, and repository record is written by `bin/fm-tasks` on
+ * the daemon; the app never writes files or re-implements state derivation.
+ * Repository RPCs are gated behind `useRepoClones`.
  */
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+
+export const TASK_LIFECYCLES = ["queued", "starting", "open", "paused", "moving", "done", "cancelled"] as const;
+export const TaskLifecycleSchema = z.enum(TASK_LIFECYCLES);
+export type TaskLifecycle = z.infer<typeof TaskLifecycleSchema>;
+
+export const TASK_CREATED_FROM = ["screen", "first-mate", "suggestion", "recurring"] as const;
+export const TaskCreatedFromSchema = z.enum(TASK_CREATED_FROM);
+export type TaskCreatedFrom = z.infer<typeof TaskCreatedFromSchema>;
+
+export const TASK_SHOWN_STATES = [
+  "needs-you",
+  "to-review",
+  "working",
+  "waiting",
+  "paused",
+  "queued",
+  "done",
+  "cancelled",
+] as const;
+export const TaskShownStateSchema = z.enum(TASK_SHOWN_STATES);
+export type TaskShownState = z.infer<typeof TaskShownStateSchema>;
+
+export const SUMMARY_STATES = ["working", "question", "review", "waiting", "failed"] as const;
+export const SummaryStateSchema = z.enum(SUMMARY_STATES);
+export type SummaryState = z.infer<typeof SummaryStateSchema>;
+
+export const ChannelSchema = z.object({
+  slug: z.string(),
+  name: z.string(),
+  icon: z.string(),
+  created: z.string(),
+  archived: z.boolean(),
+  purpose: z.string(),
+  tasks: z.number().int().optional(),
+});
+export type Channel = z.infer<typeof ChannelSchema>;
+
+export const BrokenChannelSchema = z.object({
+  slug: z.string(),
+  problem: z.string(),
+});
+export type BrokenChannel = z.infer<typeof BrokenChannelSchema>;
+
+export const TaskActionSchema = z.object({
+  label: z.string(),
+  prompt: z.string(),
+});
+export type TaskAction = z.infer<typeof TaskActionSchema>;
+
+export const TaskRepoRefSchema = z.object({
+  name: z.string(),
+  branch: z.string().nullable(),
+});
+export type TaskRepoRef = z.infer<typeof TaskRepoRefSchema>;
+
+export const TaskSummarySchema = z.object({
+  state: SummaryStateSchema,
+  hold: z.string().nullable(),
+  actions: z.array(TaskActionSchema),
+  waitingOn: z.string().nullable(),
+  prs: z.array(z.string()),
+  repos: z.array(TaskRepoRefSchema),
+  updated: z.string().nullable(),
+  goal: z.string(),
+  now: z.string(),
+  decisions: z.string(),
+  forOtherTasks: z.string(),
+});
+export type TaskSummary = z.infer<typeof TaskSummarySchema>;
+
+export const TaskListItemSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  channel: z.string(),
+  folder: z.string(),
+  createdAt: z.string(),
+  createdFrom: TaskCreatedFromSchema,
+  lifecycle: TaskLifecycleSchema,
+  agentId: z.string().nullable(),
+  pastAgentIds: z.array(z.string()),
+  workspaceId: z.string().nullable(),
+  provider: z.string().nullable(),
+  model: z.string().nullable(),
+  modeId: z.string().nullable(),
+  thinkingOptionId: z.string().nullable(),
+  closedAt: z.string().nullable(),
+  error: z.string().nullable(),
+  state: TaskShownStateSchema,
+  detail: z.string().nullable(),
+  updatedAt: z.string(),
+  summary: TaskSummarySchema.nullable(),
+});
+export type TaskListItem = z.infer<typeof TaskListItemSchema>;
+
+export const BrokenTaskSchema = z.object({
+  id: z.string(),
+  channel: z.string(),
+  problem: z.string(),
+});
+export type BrokenTask = z.infer<typeof BrokenTaskSchema>;
+
+export const TaskStepStatusSchema = z.enum(["pending", "in_progress", "completed"]);
+export type TaskStepStatus = z.infer<typeof TaskStepStatusSchema>;
+
+export const TaskStepSchema = z.object({
+  text: z.string(),
+  status: TaskStepStatusSchema,
+  detail: z.string().nullable(),
+});
+export type TaskStep = z.infer<typeof TaskStepSchema>;
+
+export const TaskUpdateRowSchema = z.object({
+  key: z.string(),
+  at: z.string(),
+  kind: z.string(),
+  text: z.string(),
+});
+export type TaskUpdateRow = z.infer<typeof TaskUpdateRowSchema>;
+
+export const TaskFileEntrySchema = z.object({
+  name: z.string(),
+  path: z.string(),
+  size: z.number(),
+  modifiedMs: z.number(),
+});
+export type TaskFileEntry = z.infer<typeof TaskFileEntrySchema>;
+
+export const TasksOverviewSchema = z.object({
+  supported: z.boolean(),
+  initialized: z.boolean(),
+  tasksRoot: z.string(),
+  channels: z.array(ChannelSchema),
+  tasks: z.array(TaskListItemSchema),
+  needsUser: z.number().int(),
+  brokenChannels: z.array(BrokenChannelSchema),
+  brokenTasks: z.array(BrokenTaskSchema),
+});
+export type TasksOverview = z.infer<typeof TasksOverviewSchema>;
+
+export const TaskDetailSchema = z.object({
+  task: TaskListItemSchema,
+  brief: z.string().nullable(),
+  steps: z.array(TaskStepSchema),
+  updates: z.array(TaskUpdateRowSchema),
+  files: z.array(TaskFileEntrySchema),
+  agentArchived: z.boolean().optional(),
+});
+export type TaskDetail = z.infer<typeof TaskDetailSchema>;
+
+export const loadTasks = defineRpc({
+  name: "firstmate.tasks.load",
+  input: z.object({}),
+  output: TasksOverviewSchema,
+});
+
+export const initTasks = defineRpc({
+  name: "firstmate.tasks.init",
+  input: z.object({}),
+  output: z.object({ tasksRoot: z.string(), createdGeneral: z.boolean() }),
+});
+
+export const showTask = defineRpc({
+  name: "firstmate.tasks.show",
+  input: z.object({ id: z.string().min(1) }),
+  output: TaskDetailSchema,
+});
+
+export const readTaskFile = defineRpc({
+  name: "firstmate.tasks.file.read",
+  input: z.object({ taskId: z.string().min(1), path: z.string().min(1) }),
+  output: z.object({
+    path: z.string(),
+    content: z.string().nullable(),
+    binary: z.boolean(),
+    tooLarge: z.boolean(),
+    size: z.number(),
+    modifiedMs: z.number(),
+  }),
+});
+
+export const createChannel = defineRpc({
+  name: "firstmate.tasks.channel.create",
+  input: z.object({
+    name: z.string().min(1),
+    icon: z.string().min(1).default("hash"),
+    purpose: z.string().default(""),
+  }),
+  output: z.object({ channel: ChannelSchema }),
+});
+
+export const renameChannel = defineRpc({
+  name: "firstmate.tasks.channel.rename",
+  input: z.object({
+    slug: z.string().min(1),
+    name: z.string().min(1),
+  }),
+  output: z.object({ channel: ChannelSchema }),
+});
+
+export const editChannel = defineRpc({
+  name: "firstmate.tasks.channel.edit",
+  input: z.object({
+    slug: z.string().min(1),
+    icon: z.string().optional(),
+    purpose: z.string().optional(),
+  }),
+  output: z.object({ channel: ChannelSchema }),
+});
+
+export const setChannelArchived = defineRpc({
+  name: "firstmate.tasks.channel.archive",
+  input: z.object({
+    slug: z.string().min(1),
+    archived: z.boolean(),
+  }),
+  output: z.object({ channel: ChannelSchema }),
+});
+
+export const createTask = defineRpc({
+  name: "firstmate.tasks.create",
+  input: z.object({
+    channel: z.string().min(1).default("general"),
+    title: z.string().optional(),
+    brief: z.string().min(1),
+    later: z.boolean().default(false),
+    from: TaskCreatedFromSchema.default("screen"),
+  }),
+  output: z.object({ task: TaskListItemSchema }),
+});
+
+export const startTask = defineRpc({
+  name: "firstmate.tasks.start",
+  input: z.object({ id: z.string().min(1) }),
+  output: z.object({ task: TaskListItemSchema }),
+});
+
+export const retryTask = defineRpc({
+  name: "firstmate.tasks.retry",
+  input: z.object({ id: z.string().min(1) }),
+  output: z.object({ task: TaskListItemSchema }),
+});
+
+export const deleteTask = defineRpc({
+  name: "firstmate.tasks.delete",
+  input: z.object({ id: z.string().min(1) }),
+  output: z.object({ id: z.string(), trashed: z.string() }),
+});
+
+export const changeTaskModel = defineRpc({
+  name: "firstmate.tasks.model.change",
+  input: z.object({
+    id: z.string().min(1),
+    provider: z.string().min(1),
+  }),
+  output: z.object({ task: TaskListItemSchema }),
+});
+
+export const sendTaskPrompt = defineRpc({
+  name: "firstmate.tasks.prompt",
+  input: z.object({
+    id: z.string().min(1),
+    prompt: z.string().min(1),
+  }),
+  output: z.object({ task: TaskListItemSchema }),
+});
 
 export const RepoModeSchema = z.enum(["direct-PR", "local-only", "reviewed-PR"]);
 export type RepoMode = z.infer<typeof RepoModeSchema>;

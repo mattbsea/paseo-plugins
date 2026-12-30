@@ -21,15 +21,18 @@ export const HomeEntrySchema = z.object({
 });
 export type HomeEntry = z.infer<typeof HomeEntrySchema>;
 
+export const FileRootSchema = z.enum(["home", "tasks"]);
+export type FileRoot = z.infer<typeof FileRootSchema>;
+
 export const listHomeFiles = defineRpc({
   name: "firstmate.files.list",
-  input: z.object({ path: z.string().default("") }),
+  input: z.object({ root: FileRootSchema.default("home"), path: z.string().default("") }),
   output: z.object({ home: z.string(), path: z.string(), entries: z.array(HomeEntrySchema) }),
 });
 
 export const readHomeFile = defineRpc({
   name: "firstmate.files.read",
-  input: z.object({ path: z.string().min(1) }),
+  input: z.object({ root: FileRootSchema.default("home"), path: z.string().min(1) }),
   output: z.object({
     path: z.string(),
     /** Null for a binary file or one over `MAX_EDITABLE_BYTES`; the flags say which. */
@@ -50,6 +53,7 @@ export const readHomeFile = defineRpc({
 export const writeHomeFile = defineRpc({
   name: "firstmate.files.write",
   input: z.object({
+    root: FileRootSchema.default("home"),
     path: z.string().min(1),
     content: z.string().max(MAX_EDITABLE_BYTES),
     expectedModifiedMs: z.number().nullable(),

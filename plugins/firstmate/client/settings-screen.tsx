@@ -22,12 +22,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { ScrollView, Text } from "react-native";
 
-import { enableAgentTools, readConfig, releaseMate, writeConfig, type FirstmateConfig } from "../shared/fleet";
+import { enableAgentTools, readConfig, releaseMate, writeConfig, type AgentSummary, type FirstmateConfig } from "../shared/fleet";
 import { POLL_SECONDS, displaySettings } from "../shared/settings";
 import { FLEET_QUERY_KEY, useFleet } from "./fleet";
 import { agentStatusLabel, modelLabel } from "./format";
+import { hostHasAgentChat } from "./host-chat";
 import { useModeOptions, useModelOptions, withCurrent } from "./models";
-import { OptionPicker } from "./option-picker";
+import { OptionPicker, type PickerOption } from "./option-picker";
+import { TASKS_QUERY_KEY, useTasks } from "./tasks/query";
 import { errorText } from "./ui";
 import { FONT_SIZE, lineHeightFor } from "./type-scale";
 
@@ -47,6 +49,7 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
   const config = useQuery({ queryKey: CONFIG_QUERY_KEY, queryFn: () => read({}) });
   const current = config.data?.config ?? null;
   const [homeDraft, setHomeDraft] = useState<string | null>(null);
+  const [tasksDraft, setTasksDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const models = useModelOptions();
@@ -76,6 +79,7 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
   function refreshAll(): void {
     void queryClient.invalidateQueries({ queryKey: CONFIG_QUERY_KEY });
     void queryClient.invalidateQueries({ queryKey: FLEET_QUERY_KEY });
+    void queryClient.invalidateQueries({ queryKey: TASKS_QUERY_KEY });
   }
 
   function apply(patch: Partial<FirstmateConfig>, message: string): void {
@@ -84,6 +88,7 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
       .then((result) => {
         queryClient.setQueryData(CONFIG_QUERY_KEY, result);
         void queryClient.invalidateQueries({ queryKey: FLEET_QUERY_KEY });
+        void queryClient.invalidateQueries({ queryKey: TASKS_QUERY_KEY });
         toast.show(message, { variant: "success" });
       })
       .catch((caught: unknown) => toast.error(errorText(caught)))
@@ -208,6 +213,28 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
         </SettingsSection>
       </SettingsGroup>
 
+      {hostHasAgentChat ? (
+        <TasksSettingsGroup
+          theme={theme}
+          compact={layout.compact}
+          pollSeconds={display.status === "ready" ? display.values.pollSeconds : 5}
+          current={current}
+          resolvedTasks={config.data?.resolvedTasks}
+          mate={mate}
+          models={models}
+          tasksDraft={tasksDraft}
+          busy={busy}
+          noteStyle={styles.note}
+          onChangeDraft={setTasksDraft}
+          onApply={apply}
+          onError={(message) => toast.error(message)}
+          onSave={(value) => {
+            apply({ tasksDir: value }, "Tasks directory saved.");
+            setTasksDraft(null);
+          }}
+        />
+      ) : null}
+
       <SettingsGroup title="Paseo">
         <SettingsSection title="Agent tools">
           <SettingsAction
@@ -257,5 +284,171 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
         </SettingsSection>
       </SettingsGroup>
     </ScrollView>
+  );
+}
+
+function TasksSettingsGroup({
+  theme,
+  compact,
+  pollSeconds,
+  current,
+  resolvedTasks,
+  mate,
+  models,
+  tasksDraft,
+  busy,
+  noteStyle,
+  onChangeDraft,
+  onApply,
+  onError,
+  onSave,
+}: {
+  theme: PluginSurfaceProps["theme"];
+  compact: boolean;
+  pollSeconds: number;
+  current: FirstmateConfig | null;
+  resolvedTasks: string | undefined;
+  mate: AgentSummary | null;
+  models: { options: PickerOption[]; loading: boolean };
+  tasksDraft: string | null;
+  busy: boolean;
+  noteStyle: { color: string; fontSize: number; lineHeight: number };
+  onChangeDraft: (text: string) => void;
+  onApply: (patch: Partial<FirstmateConfig>, message: string) => void;
+  onError: (message: string) => void;
+  onSave: (value: string) => void;
+}) {
+  const tasks = useTasks(pollSeconds);
+  const [limitDraft, setLimitDraft] = useState<string | null>(null);
+  const taskModelOptions = useMemo(
+    () => [
+      {
+        label: "Same as the first mate",
+        value: "",
+        detail:
+          "When the first mate runs on Cheapskate, each task launches directly on the model behind Cheapskate at that moment (no automatic fallback).",
+      },
+      ...withCurrent(
+        models.options.filter((option) => !option.value.startsWith("cheapskate/")),
+        current?.tasksProvider ?? "",
+      ),
+    ],
+    [models.options, current?.tasksProvider],
+  );
+  const modeSelection =
+    current?.tasksProvider && current.tasksProvider !== ""
+      ? current.tasksProvider
+      : mate !== null && mate.provider !== "cheapskate"
+        ? mate.model
+          ? `${mate.provider}/${mate.model}`
+          : mate.provider
+        : "";
+  const rawTaskModes = useModeOptions(modeSelection);
+  const taskModeOptions = useMemo(() => {
+    const base = [{ label: "Same as the first mate", value: "" }, ...rawTaskModes];
+    const saved = current?.tasksModeId ?? "";
+    if (saved !== "" && !base.some((option) => option.value === saved)) {
+      return [...base, { label: `${saved} (not offered)`, value: saved }];
+    }
+    return base;
+  }, [rawTaskModes, current?.tasksModeId]);
+
+  if (tasks.data?.supported === false) return null;
+
+  const currentLimit = current?.tasksLimit ?? 3;
+  const limitChanged = limitDraft !== null && limitDraft.trim() !== String(currentLimit);
+
+  function saveLimit(): void {
+    if (limitDraft === null) return;
+    const raw = limitDraft.trim();
+    const parsed = Number(raw);
+    if (!/^\d+$/.test(raw) || !Number.isInteger(parsed) || parsed < 1) {
+      onError("Tasks working at once must be a whole number of 1 or more.");
+      return;
+    }
+    onApply({ tasksLimit: parsed }, "Tasks limit saved.");
+    setLimitDraft(null);
+  }
+
+  return (
+    <SettingsGroup title="Tasks">
+      <SettingsSection
+        title="Defaults"
+        info={
+          <Text style={noteStyle}>
+            Applies to each task agent and the workers it starts when launched or restarted afterwards; running agents
+            are left alone.
+          </Text>
+        }
+      >
+        {current === null ? null : (
+          <SettingsInput
+            key={`limit:${currentLimit}`}
+            label="Tasks working at once"
+            hint="Whole number (1 or more). Lowering it stops nothing; extra tasks wait in the queue."
+            initialValue={String(currentLimit)}
+            placeholder="3"
+            onChangeText={setLimitDraft}
+            disabled={busy}
+          />
+        )}
+        <SettingsAction
+          label="Save the limit"
+          actionLabel="Save"
+          disabled={busy || current === null || !limitChanged}
+          onPress={saveLimit}
+        />
+        <OptionPicker
+          label="Default model for tasks"
+          hint='When "Same as the first mate" is selected and the first mate runs on Cheapskate, each task launches directly on the model behind Cheapskate at that moment (no automatic fallback).'
+          title="Default model for tasks"
+          value={current?.tasksProvider ?? ""}
+          options={taskModelOptions}
+          searchPlaceholder={models.loading ? "Loading models…" : "Search models"}
+          disabled={busy || current === null}
+          onSelect={(value) => onApply({ tasksProvider: value, tasksModeId: "" }, "Default task model saved.")}
+          theme={theme}
+          compact={compact}
+        />
+        <SettingsSelect
+          label="Permission level for tasks"
+          hint="Refused on save and at launch if the chosen provider does not offer it; never falls back to another level."
+          value={current?.tasksModeId ?? ""}
+          options={taskModeOptions}
+          disabled={busy || current === null}
+          onValueChange={(value) => onApply({ tasksModeId: value }, "Task permission level saved.")}
+        />
+      </SettingsSection>
+      <SettingsSection
+        title="Folder"
+        info={
+          <Text style={noteStyle}>
+            Where task channels and folders live. Kept beside the first mate's home by default so tasks never inherit
+            its AGENTS.md.
+          </Text>
+        }
+      >
+        {current === null ? null : (
+          <SettingsInput
+            key={current.tasksDir}
+            label="Tasks directory"
+            hint={`Empty means ${resolvedTasks ?? "tasks/ beside the first mate's home"}.`}
+            initialValue={current.tasksDir}
+            placeholder={resolvedTasks ?? ""}
+            onChangeText={onChangeDraft}
+            disabled={busy}
+          />
+        )}
+        <SettingsAction
+          label="Save the tasks directory"
+          actionLabel="Save"
+          disabled={busy || tasksDraft === null || tasksDraft.trim() === (current?.tasksDir ?? "")}
+          onPress={() => {
+            if (tasksDraft === null) return;
+            onSave(tasksDraft.trim());
+          }}
+        />
+      </SettingsSection>
+    </SettingsGroup>
   );
 }

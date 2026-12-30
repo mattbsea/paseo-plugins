@@ -147,6 +147,19 @@ class Tasks(Case):
         self.refused(*base, stdin="b", containing="CLAUDE.md")
         self.assertEqual(os.listdir(os.path.join(self.root, "general")), ["channel.md"])
 
+    def test_instruction_files_detects_dot_claude_and_stops_below_user_home(self):
+        from fm_tasks import tasks as fm_tasks_mod
+
+        fake_home = os.path.join(self.tmp, "userhome")
+        nested_tasks = os.path.join(fake_home, ".paseo", "plugin-data", "firstmate", "tasks")
+        os.makedirs(nested_tasks)
+        self.write(os.path.join(fake_home, ".claude", "CLAUDE.md"), "user prefs")
+        self.assertEqual(fm_tasks_mod.instruction_files(nested_tasks, user_home=fake_home), [])
+
+        leaked = os.path.join(fake_home, ".paseo", ".claude", "CLAUDE.md")
+        self.write(leaked, "should block")
+        self.assertEqual(fm_tasks_mod.instruction_files(nested_tasks, user_home=fake_home), [leaked])
+
     def test_the_limit_queues_and_holds_back(self):
         running = os.path.join(self.tmp, "runtime.json")
         first = self.open_task("first")

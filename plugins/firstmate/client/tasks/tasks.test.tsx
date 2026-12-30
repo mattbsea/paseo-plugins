@@ -1,0 +1,465 @@
+import { createElement } from "react";
+import { act, create } from "react-test-renderer";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { Channel, TaskDetail, TaskListItem, TasksOverview } from "../../shared/tasks";
+
+const mockState = vi.hoisted(() => ({
+  overview: null as TasksOverview | null,
+  detail: null as TaskDetail | null,
+  display: {
+    status: "ready",
+    revision: 1,
+    values: { pollSeconds: 5 },
+    save: async () => true,
+  },
+}));
+
+vi.mock("react-native", () => {
+  const host = (name: string) => (props: Record<string, unknown>) => createElement(name, props, props.children as never);
+  return {
+    View: host("View"),
+    Text: host("Text"),
+    Pressable: host("Pressable"),
+    ScrollView: host("ScrollView"),
+    ActivityIndicator: host("ActivityIndicator"),
+    Keyboard: { addListener: () => ({ remove() {} }) },
+    Platform: { OS: "ios", select: (options: Record<string, unknown>) => options.ios ?? options.default },
+  };
+});
+
+vi.mock("@getpaseo/plugin/client", () => ({
+  openExternalUrl: async () => {},
+  usePaseo: () => ({
+    providers: {
+      listAvailable: async () => ({ providers: [{ provider: "claude", available: true }] }),
+      listModels: async () => ({ models: [{ id: "claude-sonnet-4-5", label: "Sonnet", isSelectable: true }] }),
+      listModes: async () => ({ modes: [{ id: "bypassPermissions", label: "Bypass" }] }),
+    },
+  }),
+  useRpc: () => async () => ({}),
+  useSettings: () => mockState.display,
+}));
+
+vi.mock("@getpaseo/plugin/client/react-native", () => ({
+  FlatList: (props: Record<string, unknown>) => {
+    const data = (props.data as unknown[]) ?? [];
+    const renderItem = props.renderItem as ((info: { item: unknown; index: number }) => unknown) | undefined;
+    return createElement(
+      "FlatList",
+      props,
+      (data.length === 0 ? props.ListEmptyComponent : data.map((item, index) => renderItem?.({ item, index }))) as never,
+    );
+  },
+  Icon: (props: Record<string, unknown>) => createElement("Icon", props),
+  Modal: Object.assign(
+    (props: Record<string, unknown>) => (props.open ? createElement("Modal", props, props.children as never) : null),
+    { Content: (props: Record<string, unknown>) => createElement("ModalContent", props, props.children as never) },
+  ),
+  TextInput: (props: Record<string, unknown>) => createElement("TextInput", props),
+  useToast: () => ({ show() {}, error() {} }),
+}));
+
+vi.mock("@getpaseo/plugin/client/ui", () => ({
+  AgentChat: (props: Record<string, unknown>) => createElement("AgentChat", props),
+  SidebarRow: (props: Record<string, unknown>) =>
+    createElement("SidebarRow", props, props.trailing as never),
+}));
+
+vi.mock("@tanstack/react-query", () => ({
+  useQuery: (options: { queryKey: readonly unknown[] }) => {
+    const key = options.queryKey;
+    if (key[2] === "detail") return { data: mockState.detail, isLoading: false, isFetching: false, error: null };
+    if (key[2] === "file") return { data: null, isLoading: false, isFetching: false, error: null };
+    return { data: mockState.overview, isLoading: false, isFetching: false, error: null };
+  },
+  useQueryClient: () => ({ invalidateQueries: async () => {}, setQueryData() {} }),
+}));
+
+import { groupTasksList, otherChannelTasks, previewChannelSlug } from "./format";
+import { TasksScreen } from "./screen";
+import { TasksSidebarItem } from "./sidebar";
+
+const THEME = new Proxy({}, { get: () => new Proxy({}, { get: () => "#123456" }) }) as never;
+
+function channel(slug: string, name: string, overrides: Partial<Channel> = {}): Channel {
+  return {
+    slug,
+    name,
+    icon: "hash",
+    created: "2026-12-30",
+    archived: false,
+    purpose: "",
+    ...overrides,
+  };
+}
+
+function task(id: string, ch: string, title: string, overrides: Partial<TaskListItem> = {}): TaskListItem {
+  return {
+    id,
+    title,
+    channel: ch,
+    folder: `/tasks/${ch}/${id}`,
+    createdAt: "2026-12-30T10:00:00Z",
+    createdFrom: "screen",
+    lifecycle: "open",
+    agentId: null,
+    pastAgentIds: [],
+    workspaceId: null,
+    provider: null,
+    model: null,
+    modeId: null,
+    thinkingOptionId: null,
+    closedAt: null,
+    error: null,
+    state: "waiting",
+    detail: null,
+    updatedAt: "2026-12-30T12:00:00Z",
+    summary: null,
+    ...overrides,
+  };
+}
+
+function collectText(node: unknown): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (typeof node !== "object" || node === null) return "";
+  const el = node as { children?: unknown[] };
+  return (el.children ?? []).map(collectText).join("").replace(/\s+/g, " ");
+}
+
+beforeEach(() => {
+  mockState.overview = null;
+  mockState.detail = null;
+});
+
+describe("Tasks pure formatting and grouping", () => {
+  it("matches fm-tasks channel slug preview rules", () => {
+    expect(previewChannelSlug("Spring trip!")).toBe("spring-trip");
+    expect(previewChannelSlug("  Web   Shop  ")).toBe("web-shop");
+    expect(previewChannelSlug("a".repeat(50)).length).toBe(40);
+    expect(previewChannelSlug("!!!")).toBe("");
+  });
+
+  it("hoists Needs you and To review without repeating them in channels while keeping open counts", () => {
+    const channels = [
+      channel("general", "General"),
+      channel("garden", "Garden", { icon: "sprout", purpose: "Raised beds." }),
+      channel("old", "Old", { archived: true }),
+    ];
+    const tasks = [
+      task("t-q", "garden", "Plan irrigation", { state: "needs-you", detail: "Drip or soaker?", updatedAt: "2026-12-30T14:00:00Z" }),
+      task("t-r", "garden", "Check quotes", { state: "to-review", updatedAt: "2026-12-30T13:00:00Z" }),
+      task("t-w", "garden", "Log moisture", { state: "working", updatedAt: "2026-12-30T11:00:00Z" }),
+      task("t-wait", "garden", "Wait timer", { state: "waiting", updatedAt: "2026-12-30T11:30:00Z" }),
+      task("t-p", "garden", "Paused job", { lifecycle: "paused", state: "paused" }),
+      task("t-que", "garden", "Order seeds", { lifecycle: "queued", state: "queued" }),
+      task("t-d", "garden", "Old done", { lifecycle: "done", state: "done" }),
+      task("t-arch", "old", "Hidden", { lifecycle: "done", state: "done" }),
+    ];
+
+    const grouped = groupTasksList({ channels, tasks, channelFilter: null, searchQuery: "" });
+    expect(grouped.activeChannels.map((c) => c.slug)).toEqual(["garden", "general"]);
+    expect(grouped.archivedChannels.map((c) => c.slug)).toEqual(["old"]);
+    expect(grouped.needsYou.map((t) => t.id)).toEqual(["t-q"]);
+    expect(grouped.toReview.map((t) => t.id)).toEqual(["t-r"]);
+    expect(grouped.channelGroups[0]?.openCount).toBe(6);
+    expect(grouped.channelGroups[0]?.visibleTasks.map((t) => t.id)).toEqual(["t-w", "t-wait", "t-p", "t-que"]);
+    expect(grouped.channelGroups[0]?.doneTasks.map((t) => t.id)).toEqual(["t-d"]);
+
+    const filtered = groupTasksList({ channels, tasks, channelFilter: "garden", searchQuery: "seed" });
+    expect(filtered.selectedChannel?.purpose).toBe("Raised beds.");
+    expect(filtered.channelGroups[0]?.visibleTasks.map((t) => t.id)).toEqual(["t-que"]);
+  });
+
+  it("identifies sibling tasks sharing a repository", () => {
+    const a = task("a", "garden", "Irrigation", {
+      summary: {
+        state: "question",
+        hold: "Drip?",
+        actions: [],
+        waitingOn: null,
+        prs: [],
+        repos: [{ name: "garden-controller", branch: "task/a" }],
+        updated: null,
+        goal: "",
+        now: "",
+        decisions: "",
+        forOtherTasks: "",
+      },
+    });
+    const b = task("b", "garden", "Moisture", {
+      summary: {
+        state: "working",
+        hold: null,
+        actions: [],
+        waitingOn: null,
+        prs: [],
+        repos: [{ name: "garden-controller", branch: "task/b" }],
+        updated: null,
+        goal: "",
+        now: "",
+        decisions: "",
+        forOtherTasks: "",
+      },
+    });
+    const c = task("c", "web", "Other", {
+      summary: {
+        state: "working",
+        hold: null,
+        actions: [],
+        waitingOn: null,
+        prs: [],
+        repos: [{ name: "garden-controller", branch: null }],
+        updated: null,
+        goal: "",
+        now: "",
+        decisions: "",
+        forOtherTasks: "",
+      },
+    });
+    expect(otherChannelTasks(a, [a, b, c])).toEqual([{ task: b, sameRepo: true }]);
+  });
+});
+
+describe("TasksSidebarItem", () => {
+  it("hides itself until the daemon reports 0.22+ support", () => {
+    mockState.overview = {
+      supported: false,
+      initialized: false,
+      tasksRoot: "/tasks",
+      channels: [],
+      tasks: [],
+      needsUser: 3,
+      brokenChannels: [],
+      brokenTasks: [],
+    };
+    let tree!: ReturnType<typeof create>;
+    act(() => {
+      tree = create(
+        createElement(TasksSidebarItem, {
+          theme: THEME,
+          currentScreen: null,
+          openScreen() {},
+          openPopover() {},
+        } as never),
+      );
+    });
+    expect(tree.toJSON()).toBeNull();
+  });
+
+  it("omits the badge at 0 and shows the count when > 0", () => {
+    mockState.overview = {
+      supported: true,
+      initialized: true,
+      tasksRoot: "/tasks",
+      channels: [],
+      tasks: [],
+      needsUser: 0,
+      brokenChannels: [],
+      brokenTasks: [],
+    };
+    let zeroTree!: ReturnType<typeof create>;
+    act(() => {
+      zeroTree = create(
+        createElement(TasksSidebarItem, {
+          theme: THEME,
+          currentScreen: null,
+          openScreen() {},
+          openPopover() {},
+        } as never),
+      );
+    });
+    expect(collectText(zeroTree.toJSON())).toBe("");
+
+    mockState.overview = { ...mockState.overview, needsUser: 3 };
+    let countTree!: ReturnType<typeof create>;
+    act(() => {
+      countTree = create(
+        createElement(TasksSidebarItem, {
+          theme: THEME,
+          currentScreen: { screenId: "tasks", params: {} },
+          openScreen() {},
+          openPopover() {},
+        } as never),
+      );
+    });
+    expect(collectText(countTree.toJSON())).toContain("3");
+  });
+});
+
+describe("TasksScreen", () => {
+  const sampleOverview: TasksOverview = {
+    supported: true,
+    initialized: true,
+    tasksRoot: "/tasks",
+    channels: [
+      channel("garden", "Garden", { icon: "sprout", purpose: "Raised beds." }),
+      channel("general", "General", { icon: "inbox" }),
+    ],
+    tasks: [
+      task("t-q", "garden", "Plan the raised-bed irrigation", {
+        state: "needs-you",
+        detail: "Drip line or soaker hose?",
+        summary: {
+          state: "question",
+          hold: "Drip line or soaker hose?",
+          actions: [{ label: "Drip", prompt: "Use drip" }],
+          waitingOn: null,
+          prs: [],
+          repos: [{ name: "garden-controller", branch: "task/t-q" }],
+          updated: "2026-12-30T14:00:00Z",
+          goal: "Sizing a drip setup.",
+          now: "Choosing the watering line.",
+          decisions: "",
+          forOtherTasks: "",
+        },
+      }),
+    ],
+    needsUser: 1,
+    brokenChannels: [],
+    brokenTasks: [],
+  };
+
+  it("renders wide split list with Add a task bar, question buttons, and embedded AgentChat for live open task", () => {
+    const liveTask = { ...sampleOverview.tasks[0]!, agentId: "agent-live", provider: "claude", model: "claude-sonnet-4-5" };
+    mockState.overview = { ...sampleOverview, tasks: [liveTask] };
+    mockState.detail = {
+      task: liveTask,
+      brief: "Water the raised beds.",
+      steps: [{ text: "Choose the watering line", status: "in_progress", detail: null }],
+      updates: [{ key: "u1", at: "2026-12-30T14:00:00Z", kind: "turn", text: "Asked you." }],
+      files: [{ name: "layout.md", path: "layout.md", size: 40, modifiedMs: 100 }],
+      agentArchived: false,
+    };
+
+    let tree!: ReturnType<typeof create>;
+    act(() => {
+      tree = create(
+        createElement(TasksScreen, {
+          theme: THEME,
+          layout: { compact: false, platform: "web" },
+          params: { id: "t-q" },
+          openScreen() {},
+          navigation: { openAgent() {}, openWorkspace() {} },
+        } as never),
+      );
+    });
+    const text = collectText(tree.toJSON());
+    expect(text).toContain("Needs you");
+    expect(text).toContain("Plan the raised-bed irrigation");
+    expect(text).toContain("Drip line or soaker hose?");
+    expect(text).toContain("Drip");
+    expect(text).toContain("Change model");
+    expect(text).toContain("Open in Paseo");
+    expect(text).toContain("Later");
+    expect(text).toContain("Add");
+    expect(tree.root.findAllByType("AgentChat" as never)).toHaveLength(1);
+  });
+
+  it("omits AgentChat on done, cancelled, and archived tasks so Unarchive cannot bypass Reopen", () => {
+    for (const variant of [
+      { lifecycle: "done" as const, state: "done" as const, agentArchived: false },
+      { lifecycle: "cancelled" as const, state: "cancelled" as const, agentArchived: false },
+      { lifecycle: "open" as const, state: "waiting" as const, agentArchived: true },
+    ]) {
+      const closedTask = {
+        ...sampleOverview.tasks[0]!,
+        agentId: "agent-arch",
+        lifecycle: variant.lifecycle,
+        state: variant.state,
+      };
+      mockState.overview = { ...sampleOverview, tasks: [closedTask] };
+      mockState.detail = {
+        task: closedTask,
+        brief: "Done task.",
+        steps: [],
+        updates: [],
+        files: [],
+        agentArchived: variant.agentArchived,
+      };
+      let tree!: ReturnType<typeof create>;
+      act(() => {
+        tree = create(
+          createElement(TasksScreen, {
+            theme: THEME,
+            layout: { compact: false, platform: "web" },
+            params: { id: "t-q" },
+            openScreen() {},
+            navigation: { openAgent() {}, openWorkspace() {} },
+          } as never),
+        );
+      });
+      expect(tree.root.findAllByType("AgentChat" as never)).toHaveLength(0);
+    }
+  });
+
+  it("renders Start for queued tasks and Try again + Delete for failed starting tasks", () => {
+    const queuedTask = task("t-que", "garden", "Queued task", { lifecycle: "queued", state: "queued" });
+    mockState.overview = { ...sampleOverview, tasks: [queuedTask] };
+    mockState.detail = { task: queuedTask, brief: "Do later.", steps: [], updates: [], files: [], agentArchived: false };
+    let queuedTree!: ReturnType<typeof create>;
+    act(() => {
+      queuedTree = create(
+        createElement(TasksScreen, {
+          theme: THEME,
+          layout: { compact: false, platform: "web" },
+          params: { id: "t-que" },
+          openScreen() {},
+        } as never),
+      );
+    });
+    expect(collectText(queuedTree.toJSON())).toContain("Start");
+    expect(queuedTree.root.findAllByType("AgentChat" as never)).toHaveLength(0);
+
+    const failedTask = task("t-fail", "garden", "Failed task", {
+      lifecycle: "starting",
+      state: "needs-you",
+      error: "auto mode rejected on Haiku",
+    });
+    mockState.overview = { ...sampleOverview, tasks: [failedTask] };
+    mockState.detail = { task: failedTask, brief: "Start me.", steps: [], updates: [], files: [], agentArchived: false };
+    let failedTree!: ReturnType<typeof create>;
+    act(() => {
+      failedTree = create(
+        createElement(TasksScreen, {
+          theme: THEME,
+          layout: { compact: false, platform: "web" },
+          params: { id: "t-fail" },
+          openScreen() {},
+        } as never),
+      );
+    });
+    const failedText = collectText(failedTree.toJSON());
+    expect(failedText).toContain("auto mode rejected on Haiku");
+    expect(failedText).toContain("Try again");
+    expect(failedText).toContain("Delete");
+    expect(failedTree.root.findAllByType("AgentChat" as never)).toHaveLength(0);
+  });
+
+  it("renders compact phone task page with Tasks back button", () => {
+    mockState.overview = sampleOverview;
+    mockState.detail = {
+      task: sampleOverview.tasks[0]!,
+      brief: "Water the raised beds.",
+      steps: [{ text: "Choose the watering line", status: "in_progress", detail: null }],
+      updates: [],
+      files: [],
+      agentArchived: false,
+    };
+    let tree!: ReturnType<typeof create>;
+    act(() => {
+      tree = create(
+        createElement(TasksScreen, {
+          theme: THEME,
+          layout: { compact: true, platform: "ios" },
+          params: { id: "t-q" },
+          openScreen() {},
+        } as never),
+      );
+    });
+    const text = collectText(tree.toJSON());
+    expect(text).toContain("Tasks");
+    expect(text).toContain("Plan the raised-bed irrigation");
+    expect(text).toContain("Steps · 0 of 1");
+  });
+});

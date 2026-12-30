@@ -1,0 +1,248 @@
+/**
+ * Records task user messages, settled turn closing text, and latest to-do lists
+ * into `activity.jsonl` via `fm-tasks task log` (design §5.4), and triggers
+ * FIFO queue drainage whenever a task or task-crew agent becomes idle or exits.
+ */
+import type { PluginLifecycleRegistration } from "@getpaseo/plugin/server";
+
+import { CREW_LABELS, WATCH_MESSAGE_ID_PREFIX, type FirstmateConfig } from "../../shared/fleet";
+import { resolveTasksRoot } from "../config";
+import { closingText } from "../fleet";
+import type { PaseoApi, TimelineEntry, TimelineItem } from "../host-types";
+import { runFmTasks } from "./command";
+import { INITIAL_PROMPT_ID_PREFIX } from "./launch";
+
+const MAX_LOG_TEXT_CHARS = 4000;
+const MAX_TRACKED_MESSAGES = 5000;
+
+interface AgentTag {
+  role: string;
+  taskId: string;
+}
+
+function clipText(text: string): string {
+  const trimmed = text.trim();
+  return trimmed.length <= MAX_LOG_TEXT_CHARS ? trimmed : `${trimmed.slice(0, MAX_LOG_TEXT_CHARS - 1)}…`;
+}
+
+function isInjectedMessage(text: string, clientMessageId?: string): boolean {
+  if (typeof clientMessageId === "string" && clientMessageId.startsWith(WATCH_MESSAGE_ID_PREFIX)) {
+    return true;
+  }
+  const trimmed = text.trim();
+  return (
+    trimmed.startsWith("<paseo-system>") ||
+    trimmed.startsWith("<firstmate-board>") ||
+    /^<firstmate-watch(-dropped)?[\s>/]/.test(trimmed)
+  );
+}
+
+function turnEntriesFor(entries: readonly TimelineEntry[], turnId: string | null): TimelineEntry[] {
+  const tags = entries.flatMap((entry) => (entry.turnId === undefined ? [] : [entry.turnId]));
+  if (turnId !== null && tags.length > 0 && !tags.includes(turnId)) return [];
+  return [...entries];
+}
+
+function latestTodoSteps(
+  items: readonly TimelineItem[],
+): Array<{ text: string; status: "pending" | "in_progress" | "completed"; detail: null }> | undefined {
+  let latest: Extract<TimelineItem, { type: "todo" }> | null = null;
+  for (const item of items) {
+    if (item.type === "todo") latest = item;
+  }
+  if (latest === null) return undefined;
+  return latest.items.map((todo) => ({
+    text: todo.text,
+    status: todo.status ?? (todo.completed ? "completed" : "pending"),
+    detail: null,
+  }));
+}
+
+export class TaskActivityTracker {
+  private readonly agentTags = new Map<string, AgentTag>();
+  private readonly loggedMessages = new Set<string>();
+
+  rememberAgent(agentId: string, labels: Readonly<Record<string, string>>): void {
+    const role = labels[CREW_LABELS.role];
+    const taskId = labels[CREW_LABELS.task];
+    if (typeof role === "string" && typeof taskId === "string" && taskId.trim() !== "") {
+      this.agentTags.set(agentId, { role, taskId: taskId.trim() });
+    }
+  }
+
+  markMessageLogged(agentId: string, messageId: string): void {
+    this.addLoggedKey(`${agentId}:id:${messageId}`);
+  }
+
+  private hasLogged(agentId: string, messageId: string | undefined, seqStart: number): boolean {
+    if (messageId !== undefined && this.loggedMessages.has(`${agentId}:id:${messageId}`)) return true;
+    return this.loggedMessages.has(`${agentId}:seq:${seqStart}`);
+  }
+
+  private addLogged(agentId: string, messageId: string | undefined, seqStart: number): void {
+    if (messageId !== undefined) this.addLoggedKey(`${agentId}:id:${messageId}`);
+    this.addLoggedKey(`${agentId}:seq:${seqStart}`);
+  }
+
+  private addLoggedKey(key: string): void {
+    if (this.loggedMessages.size >= MAX_TRACKED_MESSAGES) {
+      const oldest = this.loggedMessages.values().next().value;
+      if (oldest !== undefined) this.loggedMessages.delete(oldest);
+    }
+    this.loggedMessages.add(key);
+  }
+
+  async resolveTag(paseo: PaseoApi, agentId: string): Promise<AgentTag | null> {
+    const cached = this.agentTags.get(agentId);
+    if (cached !== undefined) return cached;
+    try {
+      const refreshed = await paseo.agents.ref(agentId).refresh();
+      const agent = refreshed?.agent ?? null;
+      if (agent === null) return null;
+      this.rememberAgent(agent.id, agent.labels);
+      return this.agentTags.get(agent.id) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  async recordTurnAfter(input: {
+    paseo: PaseoApi;
+    tasksRoot: string;
+    agentId: string;
+    turnId: string | null;
+    outcome: { kind: "completed" } | { kind: "failed"; error: { message: string } } | { kind: "canceled"; reason: string };
+    onCapacityChanged?: () => void;
+    readTurn?: (paseo: PaseoApi, agentId: string, turnId: string | null) => Promise<TimelineEntry[]>;
+  }): Promise<void> {
+    const tag = await this.resolveTag(input.paseo, input.agentId);
+    if (tag === null) return;
+    if (tag.role !== CREW_LABELS.taskAgentRole && tag.role !== CREW_LABELS.taskCrewRole) return;
+
+    if (tag.role === CREW_LABELS.taskAgentRole && input.outcome.kind !== "canceled") {
+      try {
+        const readTurn =
+          input.readTurn ??
+          (async (paseo: PaseoApi, agentId: string, turnId: string | null) => {
+            const page = await paseo.agents
+              .ref(agentId)
+              .timeline.refetch({ direction: "tail", limit: 1, projection: "projected", wholeTurns: true });
+            return turnEntriesFor(page.entries, turnId);
+          });
+        const entries = await readTurn(input.paseo, input.agentId, input.turnId);
+        const initialId = `${INITIAL_PROMPT_ID_PREFIX}${tag.taskId}`;
+
+        for (const entry of entries) {
+          const item = entry.item;
+          if (item.type !== "user_message") continue;
+          const clientMessageId = item.clientMessageId;
+          if (clientMessageId === initialId) continue;
+          if (isInjectedMessage(item.text, clientMessageId)) continue;
+          if (this.hasLogged(input.agentId, clientMessageId, entry.seqStart)) continue;
+          const text = item.text.trim();
+          if (text === "") continue;
+          this.addLogged(input.agentId, clientMessageId, entry.seqStart);
+          await runFmTasks(input.tasksRoot, ["task", "log", tag.taskId, "--type", "message", "--data", "-"], {
+            stdin: JSON.stringify({
+              text: clipText(text),
+              seq: entry.seqStart,
+              ...(clientMessageId === undefined ? {} : { messageId: clientMessageId }),
+            }),
+          });
+        }
+
+        const items = entries.map((entry) => entry.item);
+        const closing = closingText(items);
+        const steps = latestTodoSteps(items);
+        if (input.outcome.kind === "failed") {
+          const failText = clipText(input.outcome.error.message || closing || "Turn failed.");
+          await runFmTasks(input.tasksRoot, ["task", "log", tag.taskId, "--type", "turn", "--data", "-"], {
+            stdin: JSON.stringify({
+              outcome: "failed",
+              text: failText,
+              ...(steps === undefined ? {} : { steps }),
+            }),
+          });
+        } else if (closing !== null || steps !== undefined) {
+          await runFmTasks(input.tasksRoot, ["task", "log", tag.taskId, "--type", "turn", "--data", "-"], {
+            stdin: JSON.stringify({
+              text: clipText(closing ?? "Updated steps."),
+              ...(steps === undefined ? {} : { steps }),
+            }),
+          });
+        }
+
+        await this.syncModelIfChanged(input.paseo, input.tasksRoot, input.agentId, tag.taskId);
+      } catch (error) {
+        console.error(`[firstmate] could not log turn for task ${tag.taskId}:`, error);
+      }
+    }
+
+    input.onCapacityChanged?.();
+  }
+
+  private async syncModelIfChanged(
+    paseo: PaseoApi,
+    tasksRoot: string,
+    agentId: string,
+    taskId: string,
+  ): Promise<void> {
+    const refreshed = await paseo.agents.ref(agentId).refresh().catch(() => null);
+    const live = refreshed?.agent ?? null;
+    if (live === null) return;
+    const shown = await runFmTasks(tasksRoot, ["task", "show", taskId]).catch(() => null);
+    const task = typeof shown?.task === "object" && shown.task !== null ? (shown.task as Record<string, unknown>) : null;
+    if (task === null) return;
+    if (task.lifecycle !== "open" && task.lifecycle !== "paused" && task.lifecycle !== "starting") return;
+    if (task.provider === live.provider && (task.model ?? null) === (live.model ?? null)) return;
+    const args = ["task", "record-agent", taskId, "--provider", live.provider];
+    if (live.model) args.push("--model", live.model);
+    if (live.currentModeId) args.push("--mode-id", live.currentModeId);
+    await runFmTasks(tasksRoot, args);
+  }
+}
+
+export function registerTaskActivityHooks(
+  server: PluginLifecycleRegistration,
+  readConfig: () => Promise<FirstmateConfig>,
+  tracker: TaskActivityTracker,
+  drainQueue: (paseo: PaseoApi) => Promise<unknown>,
+): () => void {
+  const triggerDrain = (paseo: PaseoApi) => {
+    void drainQueue(paseo).catch((error: unknown) => {
+      console.warn("[firstmate] queue drain failed:", error);
+    });
+  };
+
+  const offTurnAfter = server.addHook("agent.turn.after", async (event, { paseo }) => {
+    const tasksRoot = resolveTasksRoot(await readConfig());
+    await tracker.recordTurnAfter({
+      paseo,
+      tasksRoot,
+      agentId: event.agent.id,
+      turnId: event.turnId,
+      outcome: event.outcome,
+      onCapacityChanged: () => triggerDrain(paseo),
+    });
+  });
+
+  const offClose = server.addHook("agent.close.after", async (event, { paseo }) => {
+    const tag = await tracker.resolveTag(paseo, event.agent.id);
+    if (tag === null || tag.role === CREW_LABELS.taskAgentRole || tag.role === CREW_LABELS.taskCrewRole) {
+      triggerDrain(paseo);
+    }
+  });
+
+  const offArchive = server.addHook("agent.archive.after", async (event, { paseo }) => {
+    const tag = await tracker.resolveTag(paseo, event.agent.id);
+    if (tag === null || tag.role === CREW_LABELS.taskAgentRole || tag.role === CREW_LABELS.taskCrewRole) {
+      triggerDrain(paseo);
+    }
+  });
+
+  return () => {
+    offTurnAfter();
+    offClose();
+    offArchive();
+  };
+}

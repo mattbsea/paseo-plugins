@@ -1,0 +1,1151 @@
+/**
+ * The Tasks screen: channel list with Needs you / To review at the top, channel
+ * filter + title search, new/rename/archive channel modals, and the read-only
+ * task page (side-by-side on wide windows, pushed full-screen on phones).
+ */
+import type { PluginTheme } from "@getpaseo/plugin";
+import { useRpc, useSettings, type PluginScreenProps } from "@getpaseo/plugin/client";
+import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/react-native";
+import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Platform, Pressable, ScrollView, Text, View } from "react-native";
+
+import { displaySettings } from "../../shared/settings";
+import { createTask, initTasks, setChannelArchived, type Channel, type TaskListItem } from "../../shared/tasks";
+import { isSendKey, type WebKeyPressEvent } from "../keys";
+import { FONT_SIZE, lineHeightFor } from "../type-scale";
+import { Banner, IconButton, Spinner, errorText } from "../ui";
+import { ChannelBadge, EditChannelModal, NewChannelModal } from "./channel-modal";
+import {
+  GENERAL_CHANNEL_SLUG,
+  TASKS_SCREEN_ID,
+  channelCounts,
+  formatChannelCounts,
+  groupTasksList,
+  shortAge,
+  taskStateIcon,
+  taskStateLabel,
+  taskStateTone,
+  taskStatusSubtitle,
+  type ChannelGroup,
+} from "./format";
+import { withAlpha } from "./icons";
+import { TaskPage } from "./page";
+import { TASKS_QUERY_KEY, useTasks } from "./query";
+
+function TaskRow({
+  theme,
+  task,
+  selected,
+  channelLabel,
+  onPress,
+}: {
+  theme: PluginTheme;
+  task: TaskListItem;
+  selected: boolean;
+  channelLabel: string | null;
+  onPress: () => void;
+}) {
+  const colors = theme.colors;
+  const stateColor = taskStateTone(theme, task.state);
+  const age = shortAge(task.updatedAt);
+  const label = taskStateLabel(task.state);
+  const subtitle = taskStatusSubtitle(task);
+  const rest = subtitle.startsWith(label) ? subtitle.slice(label.length) : ` · ${subtitle}`;
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${task.title}, ${subtitle}`}
+      accessibilityState={{ selected }}
+      onPress={onPress}
+      style={{
+        flexDirection: "row",
+        alignItems: "flex-start",
+        gap: 10,
+        paddingHorizontal: 10,
+        paddingVertical: 7,
+        marginHorizontal: -10,
+        borderRadius: 10,
+        backgroundColor: selected ? colors.surface2 : "transparent",
+      }}
+    >
+      <View style={{ marginTop: 2, width: 16, alignItems: "center" }}>
+        {task.state === "working" ? (
+          <Spinner size={15} color={stateColor} />
+        ) : (
+          <Icon name={taskStateIcon(task.state)} size={15} color={stateColor} />
+        )}
+      </View>
+      <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+        <Text
+          style={{ color: colors.foreground, fontSize: FONT_SIZE.body, fontWeight: "500" }}
+          numberOfLines={1}
+        >
+          {task.title}
+        </Text>
+        <Text style={{ fontSize: FONT_SIZE.caption, color: colors.foregroundMuted }} numberOfLines={1}>
+          <Text style={{ color: stateColor }}>{label}</Text>
+          {rest}
+        </Text>
+      </View>
+      {age === "" && channelLabel === null ? null : (
+        <View style={{ alignItems: "flex-end", gap: 1, flexShrink: 0 }}>
+          {age === "" ? null : (
+            <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.caption }}>{age}</Text>
+          )}
+          {channelLabel === null ? null : (
+            <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.caption }}>{channelLabel}</Text>
+          )}
+        </View>
+      )}
+    </Pressable>
+  );
+}
+
+function ChannelFilterModal({
+  theme,
+  open,
+  activeChannels,
+  archivedChannels,
+  tasks,
+  selectedSlug,
+  onOpenChange,
+  onSelect,
+  onNewChannel,
+  onEditChannel,
+  onUnarchive,
+}: {
+  theme: PluginTheme;
+  open: boolean;
+  activeChannels: readonly Channel[];
+  archivedChannels: readonly Channel[];
+  tasks: readonly TaskListItem[];
+  selectedSlug: string | null;
+  onOpenChange: (open: boolean) => void;
+  onSelect: (slug: string | null) => void;
+  onNewChannel: () => void;
+  onEditChannel: (channel: Channel) => void;
+  onUnarchive: (channel: Channel) => void;
+}) {
+  const colors = theme.colors;
+  const rowStyle = (active: boolean) => ({
+    flexDirection: "row" as const,
+    alignItems: "center" as const,
+    gap: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: active ? withAlpha(colors.accent, "66") : "transparent",
+    backgroundColor: active ? withAlpha(colors.accent, "18") : "transparent",
+  });
+
+  return (
+    <Modal title="Channels" open={open} onOpenChange={onOpenChange}>
+      <Modal.Content contentContainerStyle={{ padding: 14, gap: 6 }}>
+        <Pressable
+          accessibilityRole="button"
+          style={rowStyle(selectedSlug === null)}
+          onPress={() => {
+            onSelect(null);
+            onOpenChange(false);
+          }}
+        >
+          <Icon name="Layers" size={16} color={selectedSlug === null ? colors.accent : colors.foregroundMuted} />
+          <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT_SIZE.body, fontWeight: "500" }}>
+            All channels
+          </Text>
+          <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.caption }}>
+            {activeChannels.length}
+          </Text>
+        </Pressable>
+
+        {activeChannels.map((channel) => {
+          const active = selectedSlug === channel.slug;
+          const summary = formatChannelCounts(channelCounts(tasks, channel.slug));
+          return (
+            <View key={channel.slug} style={rowStyle(active)}>
+              <Pressable
+                accessibilityRole="button"
+                style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10 }}
+                onPress={() => {
+                  onSelect(channel.slug);
+                  onOpenChange(false);
+                }}
+              >
+                <ChannelBadge theme={theme} icon={channel.icon} size={22} iconSize={13} />
+                <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT_SIZE.body }} numberOfLines={1}>
+                  {channel.name}
+                </Text>
+                <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.caption }} numberOfLines={1}>
+                  {summary}
+                </Text>
+              </Pressable>
+              {channel.slug === GENERAL_CHANNEL_SLUG ? null : (
+                <IconButton
+                  icon="Pencil"
+                  label={`Edit ${channel.name}`}
+                  theme={theme}
+                  onPress={() => {
+                    onOpenChange(false);
+                    onEditChannel(channel);
+                  }}
+                />
+              )}
+            </View>
+          );
+        })}
+
+        {archivedChannels.length === 0 ? null : (
+          <View style={{ marginTop: 8, paddingTop: 10, borderTopWidth: 1, borderTopColor: colors.border, gap: 6 }}>
+            <Text
+              style={{
+                color: colors.foregroundMuted,
+                fontSize: FONT_SIZE.micro,
+                fontWeight: "700",
+                letterSpacing: 0.6,
+                textTransform: "uppercase",
+                paddingHorizontal: 10,
+              }}
+            >
+              Archived
+            </Text>
+            {archivedChannels.map((channel) => (
+              <View key={channel.slug} style={rowStyle(selectedSlug === channel.slug)}>
+                <Pressable
+                  accessibilityRole="button"
+                  style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10 }}
+                  onPress={() => {
+                    onSelect(channel.slug);
+                    onOpenChange(false);
+                  }}
+                >
+                  <ChannelBadge theme={theme} icon={channel.icon} size={22} iconSize={13} />
+                  <Text style={{ flex: 1, color: colors.foregroundMuted, fontSize: FONT_SIZE.body }} numberOfLines={1}>
+                    {channel.name}
+                  </Text>
+                </Pressable>
+                <IconButton
+                  icon="ArchiveRestore"
+                  label="Unarchive"
+                  showLabel
+                  theme={theme}
+                  onPress={() => onUnarchive(channel)}
+                />
+              </View>
+            ))}
+          </View>
+        )}
+
+        <View style={{ marginTop: 8, paddingTop: 10, borderTopWidth: 1, borderTopColor: colors.border }}>
+          <IconButton
+            icon="Plus"
+            label="New channel"
+            showLabel
+            theme={theme}
+            onPress={() => {
+              onOpenChange(false);
+              onNewChannel();
+            }}
+          />
+        </View>
+      </Modal.Content>
+    </Modal>
+  );
+}
+
+function ChannelSection({
+  theme,
+  group,
+  selectedTaskId,
+  doneExpanded,
+  onToggleDone,
+  onSelectTask,
+  onEditChannel,
+}: {
+  theme: PluginTheme;
+  group: ChannelGroup;
+  selectedTaskId: string | null;
+  doneExpanded: boolean;
+  onToggleDone: () => void;
+  onSelectTask: (id: string) => void;
+  onEditChannel: (channel: Channel) => void;
+}) {
+  const colors = theme.colors;
+  return (
+    <View style={{ gap: 2 }}>
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+          paddingTop: 10,
+          paddingBottom: 2,
+        }}
+      >
+        <ChannelBadge theme={theme} icon={group.channel.icon} size={20} iconSize={12} />
+        <Text style={{ color: colors.foreground, fontSize: FONT_SIZE.body, fontWeight: "600" }} numberOfLines={1}>
+          {group.channel.name}
+        </Text>
+        <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.caption, fontWeight: "600" }}>
+          {group.openCount}
+        </Text>
+        <View style={{ flex: 1 }} />
+        {group.channel.slug === GENERAL_CHANNEL_SLUG ? null : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Edit ${group.channel.name}`}
+            onPress={() => onEditChannel(group.channel)}
+            hitSlop={6}
+            style={{ padding: 4 }}
+          >
+            <Icon name="MoreHorizontal" size={14} color={colors.foregroundMuted} />
+          </Pressable>
+        )}
+      </View>
+
+      {group.visibleTasks.map((task) => (
+        <TaskRow
+          key={task.id}
+          theme={theme}
+          task={task}
+          selected={selectedTaskId === task.id}
+          channelLabel={null}
+          onPress={() => onSelectTask(task.id)}
+        />
+      ))}
+
+      {group.doneTasks.length === 0 ? null : (
+        <View style={{ gap: 2, paddingTop: 2 }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`${doneExpanded ? "Collapse" : "Expand"} done tasks in ${group.channel.name}`}
+            onPress={onToggleDone}
+            style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 4 }}
+          >
+            <Icon
+              name={doneExpanded ? "ChevronDown" : "ChevronRight"}
+              size={12}
+              color={colors.foregroundMuted}
+            />
+            <Text
+              style={{
+                color: colors.foregroundMuted,
+                fontSize: FONT_SIZE.micro,
+                fontWeight: "700",
+                letterSpacing: 0.6,
+                textTransform: "uppercase",
+              }}
+            >
+              Done
+            </Text>
+            <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.micro, fontWeight: "600" }}>
+              {group.doneTasks.length}
+            </Text>
+          </Pressable>
+          {doneExpanded
+            ? group.doneTasks.map((task) => (
+                <TaskRow
+                  key={task.id}
+                  theme={theme}
+                  task={task}
+                  selected={selectedTaskId === task.id}
+                  channelLabel={null}
+                  onPress={() => onSelectTask(task.id)}
+                />
+              ))
+            : null}
+        </View>
+      )}
+    </View>
+  );
+}
+
+function AddTaskBar({
+  theme,
+  compact,
+  narrow,
+  activeChannels,
+  defaultChannelSlug,
+  onCreated,
+}: {
+  theme: PluginTheme;
+  compact: boolean;
+  narrow: boolean;
+  activeChannels: readonly Channel[];
+  defaultChannelSlug: string;
+  onCreated: (task: TaskListItem) => void;
+}) {
+  const create = useRpc(createTask);
+  const toast = useToast();
+  const [draft, setDraft] = useState("");
+  const [later, setLater] = useState(false);
+  const [channelSlug, setChannelSlug] = useState(defaultChannelSlug);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    setChannelSlug(defaultChannelSlug);
+  }, [defaultChannelSlug]);
+
+  const effectiveChannel = activeChannels.some((channel) => channel.slug === channelSlug)
+    ? channelSlug
+    : activeChannels.some((channel) => channel.slug === GENERAL_CHANNEL_SLUG)
+      ? GENERAL_CHANNEL_SLUG
+      : (activeChannels[0]?.slug ?? GENERAL_CHANNEL_SLUG);
+  const selectedChannel = activeChannels.find((channel) => channel.slug === effectiveChannel) ?? null;
+  const selectedChannelLabel =
+    selectedChannel?.name ?? (effectiveChannel === GENERAL_CHANNEL_SLUG ? "General" : effectiveChannel);
+  const canAdd = !submitting && draft.trim() !== "";
+  const colors = theme.colors;
+
+  function submit(): void {
+    const brief = draft.trim();
+    if (brief === "" || submitting) return;
+    setSubmitting(true);
+    create({ channel: effectiveChannel, brief, later, from: "screen" })
+      .then(({ task }) => {
+        setDraft("");
+        setLater(false);
+        if (task.error !== null) {
+          toast.show(`Task created, failed to start: ${task.error}`, { variant: "warning" });
+        } else if (task.lifecycle === "queued") {
+          toast.show(later ? "Task queued for later." : "Task queued (limit reached).", { variant: "info" });
+        }
+        onCreated(task);
+      })
+      .catch((caught: unknown) => toast.error(errorText(caught)))
+      .finally(() => setSubmitting(false));
+  }
+
+  return (
+    <View
+      style={{
+        marginHorizontal: compact || narrow ? 14 : 24,
+        marginTop: 8,
+        marginBottom: compact ? 14 : 16,
+        borderWidth: 1,
+        borderColor: colors.border,
+        borderRadius: 14,
+        backgroundColor: colors.surface1,
+        paddingHorizontal: 14,
+        paddingVertical: 10,
+        gap: 8,
+      }}
+    >
+      <TextInput
+        value={draft}
+        onChangeText={setDraft}
+        placeholder="Add a task…"
+        placeholderTextColor={colors.foregroundMuted}
+        accessibilityLabel="Add a task"
+        multiline
+        editable={!submitting}
+        onKeyPress={
+          Platform.OS === "web" && !compact
+            ? (event: WebKeyPressEvent) => {
+                if (!isSendKey(event.nativeEvent)) return;
+                event.preventDefault();
+                submit();
+              }
+            : undefined
+        }
+        style={{
+          color: colors.foreground,
+          fontSize: FONT_SIZE.body,
+          minHeight: 24,
+          maxHeight: 96,
+          padding: 0,
+        }}
+      />
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Task channel: ${selectedChannelLabel}`}
+          disabled={submitting || activeChannels.length === 0}
+          onPress={() => setPickerOpen(true)}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
+            paddingHorizontal: 10,
+            paddingVertical: 4,
+            borderRadius: 999,
+            borderWidth: 1,
+            borderColor: colors.border,
+            backgroundColor: colors.surface0,
+            maxWidth: 180,
+          }}
+        >
+          <ChannelBadge theme={theme} icon={selectedChannel?.icon ?? "hash"} size={16} iconSize={10} radius={4} />
+          <Text style={{ color: colors.foreground, fontSize: FONT_SIZE.caption, fontWeight: "500", flexShrink: 1 }} numberOfLines={1}>
+            {selectedChannelLabel}
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Queue for later"
+          accessibilityState={{ selected: later }}
+          disabled={submitting}
+          onPress={() => setLater((value) => !value)}
+          style={{
+            paddingHorizontal: 11,
+            paddingVertical: 4,
+            borderRadius: 999,
+            borderWidth: 1,
+            borderColor: later ? withAlpha(colors.accent, "88") : colors.border,
+            backgroundColor: later ? withAlpha(colors.accent, "20") : colors.surface0,
+          }}
+        >
+          <Text
+            style={{
+              color: later ? colors.accent : colors.foregroundMuted,
+              fontSize: FONT_SIZE.caption,
+              fontWeight: later ? "600" : "500",
+            }}
+          >
+            Later
+          </Text>
+        </Pressable>
+        <View style={{ flex: 1 }} />
+        <IconButton
+          icon={submitting ? "Loader" : "Plus"}
+          label={submitting ? "Adding…" : "Add"}
+          showLabel
+          tone="accent"
+          theme={theme}
+          disabled={!canAdd}
+          onPress={submit}
+        />
+      </View>
+
+      <Modal title="Task channel" open={pickerOpen} onOpenChange={setPickerOpen}>
+        <Modal.Content contentContainerStyle={{ padding: 14, gap: 6 }}>
+          {activeChannels.map((channel) => {
+            const active = channel.slug === effectiveChannel;
+            return (
+              <Pressable
+                key={channel.slug}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                onPress={() => {
+                  setChannelSlug(channel.slug);
+                  setPickerOpen(false);
+                }}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 10,
+                  paddingHorizontal: 10,
+                  paddingVertical: 9,
+                  borderRadius: 10,
+                  borderWidth: 1,
+                  borderColor: active ? withAlpha(colors.accent, "66") : "transparent",
+                  backgroundColor: active ? withAlpha(colors.accent, "18") : "transparent",
+                }}
+              >
+                <ChannelBadge theme={theme} icon={channel.icon} size={22} iconSize={13} />
+                <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT_SIZE.body }} numberOfLines={1}>
+                  {channel.name}
+                </Text>
+                {active ? <Icon name="Check" size={16} color={colors.accent} /> : null}
+              </Pressable>
+            );
+          })}
+        </Modal.Content>
+      </Modal>
+    </View>
+  );
+}
+
+export function TasksScreen({ theme, layout, params, openScreen, navigation }: PluginScreenProps) {
+  const compact = layout.compact;
+  const display = useSettings(displaySettings);
+  const pollSeconds = display.status === "ready" ? display.values.pollSeconds : 5;
+  const tasksQuery = useTasks(pollSeconds);
+  const init = useRpc(initTasks);
+  const setArchived = useRpc(setChannelArchived);
+  const toast = useToast();
+  const queryClient = useQueryClient();
+
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(params.id ?? null);
+  const [channelFilter, setChannelFilter] = useState<string | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [filterModalOpen, setFilterModalOpen] = useState(false);
+  const [newChannelOpen, setNewChannelOpen] = useState(false);
+  const [editingChannel, setEditingChannel] = useState<Channel | null>(null);
+  const [doneOpen, setDoneOpen] = useState<Record<string, boolean>>({});
+  const [initBusy, setInitBusy] = useState(false);
+  const [screenWidth, setScreenWidth] = useState(0);
+
+  useEffect(() => {
+    setSelectedTaskId(params.id ?? null);
+  }, [params.id]);
+
+  const refresh = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: TASKS_QUERY_KEY });
+  }, [queryClient]);
+
+  function selectTask(id: string | null): void {
+    setSelectedTaskId(id);
+    if (typeof openScreen === "function") {
+      openScreen({ screenId: TASKS_SCREEN_ID, ...(id === null ? {} : { params: { id } }) });
+    }
+  }
+
+  function toggleDone(slug: string): void {
+    setDoneOpen((current) => ({ ...current, [slug]: !current[slug] }));
+  }
+
+  function turnOnTasks(): void {
+    setInitBusy(true);
+    init({})
+      .then(() => {
+        toast.show("Tasks folder created with General.", { variant: "success" });
+        refresh();
+      })
+      .catch((caught: unknown) => toast.error(errorText(caught)))
+      .finally(() => setInitBusy(false));
+  }
+
+  function handleUnarchive(channel: Channel): void {
+    setArchived({ slug: channel.slug, archived: false })
+      .then(() => {
+        toast.show(`Unarchived #${channel.name}`, { variant: "success" });
+        refresh();
+      })
+      .catch((caught: unknown) => toast.error(errorText(caught)));
+  }
+
+  const data = tasksQuery.data ?? null;
+  const grouped = useMemo(
+    () =>
+      groupTasksList({
+        channels: data?.channels ?? [],
+        tasks: data?.tasks ?? [],
+        channelFilter,
+        searchQuery,
+      }),
+    [data?.channels, data?.tasks, channelFilter, searchQuery],
+  );
+
+  const channelNames = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const channel of data?.channels ?? []) map.set(channel.slug, channel.name);
+    return map;
+  }, [data?.channels]);
+
+  const showSplit = !compact && selectedTaskId !== null && (screenWidth === 0 || screenWidth >= 760);
+  const showFullTask = selectedTaskId !== null && !showSplit;
+  const twoColChannels = !showSplit && !compact && channelFilter === null && screenWidth >= 760 && grouped.channelGroups.length > 1;
+  const leftWidth = screenWidth >= 1000 ? 390 : 340;
+
+  const styles = useMemo(() => {
+    const { colors } = theme;
+    return {
+      screen: { flex: 1, backgroundColor: colors.surface0 },
+      split: { flex: 1, minHeight: 0, flexDirection: "row" as const },
+      listPane: {
+        flex: showSplit ? undefined : 1,
+        width: showSplit ? leftWidth : undefined,
+        minWidth: 0,
+        minHeight: 0,
+        borderRightWidth: showSplit ? 1 : 0,
+        borderRightColor: colors.border,
+      },
+      header: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 8,
+        paddingHorizontal: compact || showSplit ? 14 : 24,
+        paddingTop: compact ? 10 : 16,
+        paddingBottom: 10,
+      },
+      title: {
+        color: colors.foreground,
+        fontSize: compact ? FONT_SIZE.heading : FONT_SIZE.display,
+        fontWeight: "600" as const,
+      },
+      filterChip: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 5,
+        paddingHorizontal: 11,
+        paddingVertical: 4,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: withAlpha(colors.accent, "88"),
+        backgroundColor: withAlpha(colors.accent, "18"),
+        maxWidth: compact ? 140 : 200,
+      },
+      filterChipText: { color: colors.accent, fontSize: FONT_SIZE.caption, fontWeight: "600" as const, flexShrink: 1 },
+      spacer: { flex: 1 },
+      searchRow: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 8,
+        marginHorizontal: compact || showSplit ? 14 : 24,
+        marginBottom: 8,
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: colors.border,
+        backgroundColor: colors.surface1,
+      },
+      searchInput: { flex: 1, color: colors.foreground, fontSize: FONT_SIZE.small, padding: 0 },
+      purposeBar: {
+        marginHorizontal: compact || showSplit ? 14 : 24,
+        marginBottom: 8,
+        paddingHorizontal: 12,
+        paddingVertical: 10,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: colors.border,
+        backgroundColor: colors.surface1,
+        gap: 6,
+      },
+      purposeHeader: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        flexWrap: "wrap" as const,
+        gap: 8,
+      },
+      purposeText: { color: colors.foregroundMuted, fontSize: FONT_SIZE.small, lineHeight: lineHeightFor(FONT_SIZE.small) },
+      scrollBody: {
+        paddingHorizontal: compact || showSplit ? 14 : 24,
+        paddingBottom: 24,
+        gap: 6,
+      },
+      secHead: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 6,
+        paddingTop: 8,
+        paddingBottom: 2,
+      },
+      secLabel: {
+        color: colors.foregroundMuted,
+        fontSize: FONT_SIZE.micro,
+        fontWeight: "700" as const,
+        letterSpacing: 0.6,
+        textTransform: "uppercase" as const,
+      },
+      secCount: { color: colors.foregroundMuted, fontSize: FONT_SIZE.micro, fontWeight: "600" as const },
+      twoCol: { flexDirection: "row" as const, gap: 36, alignItems: "flex-start" as const, marginTop: 4 },
+      col: { flex: 1, minWidth: 0, gap: 8 },
+      setupCard: {
+        margin: compact ? 14 : 28,
+        padding: compact ? 16 : 20,
+        borderRadius: 14,
+        borderWidth: 1,
+        borderColor: colors.border,
+        backgroundColor: colors.surface1,
+        gap: 12,
+        maxWidth: 640,
+      },
+      muted: { color: colors.foregroundMuted, fontSize: FONT_SIZE.small, lineHeight: lineHeightFor(FONT_SIZE.small) },
+      archivedTag: {
+        paddingHorizontal: 7,
+        paddingVertical: 1,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: colors.border,
+        backgroundColor: colors.surface2,
+      },
+    };
+  }, [theme, compact, showSplit, leftWidth]);
+
+  if (showFullTask && selectedTaskId !== null) {
+    return (
+      <View style={styles.screen} onLayout={(event) => setScreenWidth(event.nativeEvent.layout.width)}>
+        <TaskPage
+          key={selectedTaskId}
+          theme={theme}
+          compact={compact}
+          taskId={selectedTaskId}
+          channels={data?.channels ?? []}
+          allTasks={data?.tasks ?? []}
+          pollSeconds={pollSeconds}
+          navigation={navigation}
+          onBack={() => selectTask(null)}
+          onSelectChannel={(slug) => {
+            setChannelFilter(slug);
+            selectTask(null);
+          }}
+          onSelectTask={(id) => selectTask(id)}
+        />
+      </View>
+    );
+  }
+
+  const filterLabel =
+    grouped.selectedChannel !== null
+      ? grouped.selectedChannel.name
+      : compact
+        ? "All"
+        : "All channels";
+
+  const mid = Math.ceil(grouped.channelGroups.length / 2);
+  const leftGroups = twoColChannels ? grouped.channelGroups.slice(0, mid) : grouped.channelGroups;
+  const rightGroups = twoColChannels ? grouped.channelGroups.slice(mid) : [];
+
+  const listContent =
+    data === null ? (
+      <View style={{ padding: 24, alignItems: "flex-start" }}>
+        {tasksQuery.error !== null ? (
+          <Banner theme={theme} tone="danger" text={errorText(tasksQuery.error)} />
+        ) : (
+          <Spinner size={18} color={theme.colors.foregroundMuted} />
+        )}
+      </View>
+    ) : !data.supported ? (
+      <View style={{ padding: compact ? 14 : 24 }}>
+        <Banner theme={theme} tone="info" text="Tasks needs Paseo 0.22 or newer on this server." />
+      </View>
+    ) : !data.initialized ? (
+      <ScrollView contentContainerStyle={{ paddingBottom: 24 }}>
+        <View style={styles.setupCard}>
+          <Text style={styles.secLabel}>Channels</Text>
+          <Text style={{ color: theme.colors.foreground, fontSize: FONT_SIZE.body, fontWeight: "600" }}>
+            Turn on FirstMate Tasks
+          </Text>
+          <Text style={styles.muted}>
+            Tasks keeps each channel and task in its own folder under {data.tasksRoot}. Nothing is created until you turn
+            it on or add a channel.
+          </Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            <IconButton
+              icon="ListChecks"
+              label={initBusy ? "Setting up…" : "Turn Tasks on"}
+              showLabel
+              tone="accent"
+              theme={theme}
+              disabled={initBusy}
+              onPress={turnOnTasks}
+            />
+            <IconButton
+              icon="Plus"
+              label="New channel"
+              showLabel
+              theme={theme}
+              disabled={initBusy}
+              onPress={() => setNewChannelOpen(true)}
+            />
+          </View>
+        </View>
+      </ScrollView>
+    ) : (
+      <ScrollView contentContainerStyle={styles.scrollBody} keyboardShouldPersistTaps="handled">
+        {tasksQuery.error !== null ? <Banner theme={theme} tone="danger" text={errorText(tasksQuery.error)} /> : null}
+        {data.brokenChannels.map((broken) => (
+          <Banner
+            key={`ch:${broken.slug}`}
+            theme={theme}
+            tone="warning"
+            text={`Broken channel "${broken.slug}": ${broken.problem}`}
+          />
+        ))}
+        {data.brokenTasks.map((broken) => (
+          <Banner
+            key={`t:${broken.channel}:${broken.id}`}
+            theme={theme}
+            tone="warning"
+            text={`Broken task "${broken.id}" in #${broken.channel}: ${broken.problem}`}
+          />
+        ))}
+
+        {grouped.needsYou.length === 0 ? null : (
+          <View style={{ gap: 2 }}>
+            <View style={styles.secHead}>
+              <Text style={styles.secLabel}>Needs you</Text>
+              <Text style={styles.secCount}>{grouped.needsYou.length}</Text>
+            </View>
+            {grouped.needsYou.map((task) => (
+              <TaskRow
+                key={task.id}
+                theme={theme}
+                task={task}
+                selected={selectedTaskId === task.id}
+                channelLabel={channelFilter === null ? (channelNames.get(task.channel) ?? task.channel) : null}
+                onPress={() => selectTask(task.id)}
+              />
+            ))}
+          </View>
+        )}
+
+        {grouped.toReview.length === 0 ? null : (
+          <View style={{ gap: 2 }}>
+            <View style={styles.secHead}>
+              <Text style={styles.secLabel}>To review</Text>
+              <Text style={styles.secCount}>{grouped.toReview.length}</Text>
+            </View>
+            {grouped.toReview.map((task) => (
+              <TaskRow
+                key={task.id}
+                theme={theme}
+                task={task}
+                selected={selectedTaskId === task.id}
+                channelLabel={channelFilter === null ? (channelNames.get(task.channel) ?? task.channel) : null}
+                onPress={() => selectTask(task.id)}
+              />
+            ))}
+          </View>
+        )}
+
+        {grouped.channelGroups.length === 0 && searchQuery.trim() !== "" ? (
+          <Text style={[styles.muted, { paddingTop: 12 }]}>No tasks match “{searchQuery.trim()}”.</Text>
+        ) : twoColChannels ? (
+          <View style={styles.twoCol}>
+            <View style={styles.col}>
+              {leftGroups.map((group) => (
+                <ChannelSection
+                  key={group.channel.slug}
+                  theme={theme}
+                  group={group}
+                  selectedTaskId={selectedTaskId}
+                  doneExpanded={doneOpen[group.channel.slug] === true}
+                  onToggleDone={() => toggleDone(group.channel.slug)}
+                  onSelectTask={(id) => selectTask(id)}
+                  onEditChannel={(channel) => setEditingChannel(channel)}
+                />
+              ))}
+            </View>
+            <View style={styles.col}>
+              {rightGroups.map((group) => (
+                <ChannelSection
+                  key={group.channel.slug}
+                  theme={theme}
+                  group={group}
+                  selectedTaskId={selectedTaskId}
+                  doneExpanded={doneOpen[group.channel.slug] === true}
+                  onToggleDone={() => toggleDone(group.channel.slug)}
+                  onSelectTask={(id) => selectTask(id)}
+                  onEditChannel={(channel) => setEditingChannel(channel)}
+                />
+              ))}
+            </View>
+          </View>
+        ) : (
+          grouped.channelGroups.map((group) => (
+            <ChannelSection
+              key={group.channel.slug}
+              theme={theme}
+              group={group}
+              selectedTaskId={selectedTaskId}
+              doneExpanded={doneOpen[group.channel.slug] === true}
+              onToggleDone={() => toggleDone(group.channel.slug)}
+              onSelectTask={(id) => selectTask(id)}
+              onEditChannel={(channel) => setEditingChannel(channel)}
+            />
+          ))
+        )}
+
+        {grouped.selectedChannel !== null && grouped.totalMatched === 0 && searchQuery.trim() === "" ? (
+          <Text style={[styles.muted, { paddingTop: 6 }]}>No tasks in {grouped.selectedChannel.name} yet.</Text>
+        ) : null}
+      </ScrollView>
+    );
+
+  const listPane = (
+    <View style={styles.listPane}>
+      <View style={styles.header}>
+        <Text style={styles.title}>Tasks</Text>
+        {data?.supported === true && data.initialized ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Filter channels, currently ${filterLabel}`}
+            style={styles.filterChip}
+            onPress={() => setFilterModalOpen(true)}
+          >
+            <Text style={styles.filterChipText} numberOfLines={1}>
+              {filterLabel}
+            </Text>
+            <Icon name="ChevronDown" size={12} color={theme.colors.accent} />
+          </Pressable>
+        ) : null}
+        <View style={styles.spacer} />
+        {showSplit ? (
+          <IconButton
+            icon="Search"
+            label="Search tasks"
+            theme={theme}
+            onPress={() => {
+              setSearchOpen((current) => {
+                if (current) setSearchQuery("");
+                return !current;
+              });
+            }}
+          />
+        ) : data?.supported === true && data.initialized ? (
+          <>
+            <IconButton
+              icon="Search"
+              label="Search"
+              showLabel={!compact}
+              theme={theme}
+              onPress={() => {
+                setSearchOpen((current) => {
+                  if (current) setSearchQuery("");
+                  return !current;
+                });
+              }}
+            />
+            <IconButton
+              icon="Plus"
+              label="New channel"
+              showLabel={!compact}
+              theme={theme}
+              onPress={() => setNewChannelOpen(true)}
+            />
+          </>
+        ) : null}
+        <IconButton
+          icon="RefreshCw"
+          label={tasksQuery.isFetching ? "Refreshing" : "Refresh"}
+          theme={theme}
+          disabled={tasksQuery.isFetching}
+          onPress={refresh}
+        />
+      </View>
+
+      {searchOpen ? (
+        <View style={styles.searchRow}>
+          <Icon name="Search" size={14} color={theme.colors.foregroundMuted} />
+          <TextInput
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            placeholder="Search task titles"
+            placeholderTextColor={theme.colors.foregroundMuted}
+            accessibilityLabel="Search task titles"
+            autoFocus
+            autoCorrect={false}
+            style={styles.searchInput}
+          />
+          {searchQuery === "" ? null : (
+            <Pressable accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => setSearchQuery("")}>
+              <Icon name="X" size={14} color={theme.colors.foregroundMuted} />
+            </Pressable>
+          )}
+        </View>
+      ) : null}
+
+      {grouped.selectedChannel === null ? null : (
+        <View style={styles.purposeBar}>
+          <View style={styles.purposeHeader}>
+            <ChannelBadge theme={theme} icon={grouped.selectedChannel.icon} size={20} iconSize={12} />
+            <Text style={{ color: theme.colors.foreground, fontSize: FONT_SIZE.body, fontWeight: "600" }}>
+              {grouped.selectedChannel.name}
+            </Text>
+            {grouped.selectedChannel.archived ? (
+              <View style={styles.archivedTag}>
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT_SIZE.caption }}>Archived</Text>
+              </View>
+            ) : null}
+            <View style={{ flex: 1 }} />
+            {grouped.selectedChannel.slug === GENERAL_CHANNEL_SLUG ? null : (
+              <IconButton
+                icon="Pencil"
+                label="Edit"
+                showLabel
+                theme={theme}
+                onPress={() => setEditingChannel(grouped.selectedChannel)}
+              />
+            )}
+            {grouped.selectedChannel.archived ? (
+              <IconButton
+                icon="ArchiveRestore"
+                label="Unarchive"
+                showLabel
+                theme={theme}
+                onPress={() => handleUnarchive(grouped.selectedChannel!)}
+              />
+            ) : null}
+          </View>
+          {grouped.selectedChannel.purpose === "" ? null : (
+            <Text style={styles.purposeText}>{grouped.selectedChannel.purpose}</Text>
+          )}
+        </View>
+      )}
+
+      {listContent}
+
+      {data?.supported === true ? (
+        <AddTaskBar
+          theme={theme}
+          compact={compact}
+          narrow={showSplit}
+          activeChannels={grouped.activeChannels}
+          defaultChannelSlug={
+            grouped.selectedChannel !== null && !grouped.selectedChannel.archived
+              ? grouped.selectedChannel.slug
+              : GENERAL_CHANNEL_SLUG
+          }
+          onCreated={(created) => {
+            refresh();
+            selectTask(created.id);
+          }}
+        />
+      ) : null}
+    </View>
+  );
+
+  return (
+    <View style={styles.screen} onLayout={(event) => setScreenWidth(event.nativeEvent.layout.width)}>
+      <View style={styles.split}>
+        {listPane}
+        {showSplit && selectedTaskId !== null ? (
+          <TaskPage
+            key={selectedTaskId}
+            theme={theme}
+            compact={false}
+            taskId={selectedTaskId}
+            channels={data?.channels ?? []}
+            allTasks={data?.tasks ?? []}
+            pollSeconds={pollSeconds}
+            navigation={navigation}
+            onBack={() => selectTask(null)}
+            onSelectChannel={(slug) => setChannelFilter(slug)}
+            onSelectTask={(id) => selectTask(id)}
+          />
+        ) : null}
+      </View>
+
+      <ChannelFilterModal
+        theme={theme}
+        open={filterModalOpen}
+        activeChannels={grouped.activeChannels}
+        archivedChannels={grouped.archivedChannels}
+        tasks={data?.tasks ?? []}
+        selectedSlug={channelFilter}
+        onOpenChange={setFilterModalOpen}
+        onSelect={(slug) => setChannelFilter(slug)}
+        onNewChannel={() => setNewChannelOpen(true)}
+        onEditChannel={(channel) => setEditingChannel(channel)}
+        onUnarchive={handleUnarchive}
+      />
+
+      <NewChannelModal
+        theme={theme}
+        open={newChannelOpen}
+        onOpenChange={setNewChannelOpen}
+        onCreated={() => refresh()}
+      />
+
+      <EditChannelModal
+        theme={theme}
+        channel={editingChannel}
+        open={editingChannel !== null}
+        onOpenChange={(next) => {
+          if (!next) setEditingChannel(null);
+        }}
+        onUpdated={(updated) => {
+          if (updated.archived && channelFilter === updated.slug) setChannelFilter(null);
+          refresh();
+        }}
+      />
+    </View>
+  );
+}

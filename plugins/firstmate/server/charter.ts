@@ -30,6 +30,10 @@ export interface CharterValues {
   crewProvider: string;
   /** Permission mode id for crewmates, or empty for the provider's default. */
   crewModeId: string;
+  /** Append the repository clones section (`templates/parts/repo-clones.md`) when enabled. */
+  useRepoClones?: boolean;
+  /** Absolute path to `bin/fm-tasks`, filled into the repository clones section. */
+  fmTasks?: string;
   /** Absolute path of the tasks root when Paseo supports Tasks (0.22+). */
   tasksRoot?: string;
 }
@@ -49,13 +53,16 @@ export async function renderCharter(values: CharterValues, charter?: string): Pr
   const crewProvider = values.crewProvider.trim();
   const crewModeId = values.crewModeId.trim();
   const tasksRoot = values.tasksRoot?.trim() ?? "";
-  const [template, agents, crewProviderRule, crewModeRule, tasksPart] = await Promise.all([
+  const [template, agents, crewProviderRule, crewModeRule, repoClonesPart, tasksPart] = await Promise.all([
     charter ?? pluginCharter(),
     readTemplate(TEMPLATES.agents),
     crewProvider === ""
       ? part(TEMPLATES.crewProviderOpen, {})
       : part(TEMPLATES.crewProviderChosen, { crewProvider }),
     crewModeId === "" ? part(TEMPLATES.crewModeOpen, {}) : part(TEMPLATES.crewModeChosen, { crewModeId }),
+    values.useRepoClones === true
+      ? part(TEMPLATES.repoClones, { home: values.home, fmTasks: values.fmTasks ?? "fm-tasks" })
+      : Promise.resolve(""),
     tasksRoot === ""
       ? Promise.resolve("")
       : part(TEMPLATES.tasks, {
@@ -76,6 +83,7 @@ export async function renderCharter(values: CharterValues, charter?: string): Pr
     crewProviderRule,
     crewModeRule,
   });
-  const extra = tasksPart.trim() === "" ? "" : `\n\n${tasksPart.trim()}`;
+  const extras = [repoClonesPart.trim(), tasksPart.trim()].filter((section) => section !== "");
+  const extra = extras.length === 0 ? "" : `\n\n${extras.join("\n\n")}`;
   return `${fill(agents, { charter: `${body.trim()}${extra}` }).trimEnd()}\n`;
 }

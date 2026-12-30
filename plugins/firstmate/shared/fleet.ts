@@ -264,6 +264,8 @@ export const FirstmateConfigSchema = z.object({
   tasksModeId: z.string().default(""),
   /** Shared Paseo project id ("FirstMate Tasks") holding task desk directory workspaces. */
   tasksProjectId: z.string().default(""),
+  /** Use `data/projects.md` and clones under `repos/` instead of Paseo's project list; off until migration. */
+  useRepoClones: z.boolean().default(false),
 });
 export type FirstmateConfig = z.infer<typeof FirstmateConfigSchema>;
 
@@ -285,6 +287,7 @@ export const FirstmateConfigPatchSchema = z.object({
   tasksProvider: z.string().optional(),
   tasksModeId: z.string().optional(),
   tasksProjectId: z.string().optional(),
+  useRepoClones: z.boolean().optional(),
 });
 
 export const readConfig = defineRpc({

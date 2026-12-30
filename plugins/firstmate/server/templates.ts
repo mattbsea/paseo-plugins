@@ -41,6 +41,7 @@ export const TEMPLATES = {
   crewModeOpen: "parts/crew-mode-open.md",
   crewProviderChosen: "parts/crew-provider-chosen.md",
   crewProviderOpen: "parts/crew-provider-open.md",
+  repoClones: "parts/repo-clones.md",
   tasks: "parts/tasks.md",
   ahoy: "messages/ahoy.md",
   ahoyArgs: "messages/ahoy-args.md",

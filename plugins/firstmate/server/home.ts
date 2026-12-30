@@ -45,6 +45,7 @@ import { daemonSupportsTasks } from "./cli";
 import { resolveTasksRoot } from "./config";
 import { FileChangedError, readTextFile, replaceTextIfUnchanged, writeTextFile, type WriteHooks } from "./files";
 import { parseDismissed, parseSuggestions, withDismissal, withoutSuggestion } from "./suggestions";
+import { fmTasksPath } from "./tasks/fm-tasks";
 import { TEMPLATES, readTemplate, withoutNotes, type TemplatePath } from "./templates";
 import { seedWatches } from "./watch-files";
 
@@ -91,7 +92,14 @@ export async function prepareHome(
 ): Promise<void> {
   await mkdir(join(home, "data"), { recursive: true });
   await mkdir(join(home, "projects"), { recursive: true });
+  const useRepoClones = config.useRepoClones === true;
+  if (useRepoClones) {
+    await mkdir(join(home, "repos"), { recursive: true });
+    await mkdir(join(home, "repo-files"), { recursive: true });
+    await mkdir(join(home, "backups"), { recursive: true });
+  }
   const charter = await syncCharter(home);
+  const fmTasks = useRepoClones ? await fmTasksPath() : undefined;
   const tasksSupported = options.tasksSupported ?? (await daemonSupportsTasks());
   const tasksRoot = tasksSupported ? resolveTasksRoot({ ...config, home }) : undefined;
   await writeFile(
@@ -101,6 +109,8 @@ export async function prepareHome(
         home,
         crewProvider: config.crewProvider,
         crewModeId: config.crewModeId,
+        useRepoClones,
+        ...(fmTasks === undefined ? {} : { fmTasks }),
         ...(tasksRoot === undefined ? {} : { tasksRoot }),
       },
       charter.template,

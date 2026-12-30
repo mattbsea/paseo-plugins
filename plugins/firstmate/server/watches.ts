@@ -26,7 +26,6 @@
  *
  *     FIRSTMATE_HOME         the first mate's home
  *     FIRSTMATE_BACKLOG      <home>/data/backlog.md
- *     FIRSTMATE_TASKS        the tasks folder; unset while there is none
  *     FIRSTMATE_WATCH_NAME   the script's file name
  *     FIRSTMATE_WATCH_STATE  a directory of its own to remember what it last saw, kept across runs:
  *                            $PASEO_HOME/plugin-data/firstmate/watch-state/<name>/
@@ -137,8 +136,6 @@ export interface WatchRunnerOptions {
   stateFile: string;
   /** Where each script's `FIRSTMATE_WATCH_STATE` directory goes. */
   scriptStateRoot: string;
-  /** The tasks folder, or null when this Paseo has no Tasks or the setting cannot be used. */
-  tasksRoot?: () => Promise<string | null>;
   now?: () => Date;
   run?: typeof runWatchScript;
   timeoutMs?: number;

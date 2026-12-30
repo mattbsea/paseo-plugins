@@ -30,7 +30,6 @@ It runs in the first mate's home with these in its environment:
 | --- | --- |
 | `FIRSTMATE_HOME` | The first mate's home. |
 | `FIRSTMATE_BACKLOG` | The backlog, `data/backlog.md`. |
-| `FIRSTMATE_TASKS` | The Tasks folder; not set until you have turned Tasks on. |
 | `FIRSTMATE_WATCH_NAME` | The script's file name. |
 | `FIRSTMATE_WATCH_STATE` | A directory of its own, kept between runs, to remember what it last saw. |
 | `FIRSTMATE_TASKS` | The Tasks folder. Set only on a Paseo that has Tasks (0.22 or newer). |

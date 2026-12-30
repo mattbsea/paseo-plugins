@@ -32,7 +32,6 @@ import { isMidTurn } from "./mate";
 import { sendWithoutInterrupting } from "./send";
 import { serialized } from "./serialize";
 import { FmTasksError, runFmTasks } from "./tasks/command";
-import { isRealDirectory } from "./tasks/index-file";
 import { WatchRunner, type DeliveryOutcome, type TaskDeliveryOutcome } from "./watches";
 
 /**
@@ -95,14 +94,14 @@ export function startWatches(
     paseo = handle;
   };
 
-  /** The tasks folder while it exists: nothing about tasks happens before the captain turns them on. */
+  /** The tasks folder, or null when this Paseo has no Tasks or the setting cannot be used. */
   async function tasksRoot(): Promise<string | null> {
     try {
       if (!(await daemonSupportsTasks())) return null;
-      const root = resolveTasksRoot(await readConfig());
-      return (await isRealDirectory(root)) ? root : null;
+      return resolveTasksRoot(await readConfig());
     } catch (error) {
-      console.warn("[firstmate] the watches cannot use the tasks folder:", error);
+      // A tasks folder set inside the home is refused; the watch still runs, without Tasks.
+      console.warn("[firstmate] watches run without a tasks folder:", error);
       return null;
     }
   }
@@ -114,16 +113,6 @@ export function startWatches(
     },
     async disabled() {
       return (await readConfig()).disabledWatches;
-    },
-    async tasksRoot() {
-      if (!(await daemonSupportsTasks())) return null;
-      try {
-        return resolveTasksRoot(await readConfig());
-      } catch (error) {
-        // A tasks folder set inside the home is refused; the watch still runs, without Tasks.
-        console.warn("[firstmate] watches run without a tasks folder:", error);
-        return null;
-      }
     },
     async deliver(text) {
       return deliverToMate(paseo, await readConfig(), text);

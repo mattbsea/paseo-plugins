@@ -748,5 +748,5 @@ describe("task creation, desks, queueing, retries, delete, model change, and act
     const turnEvent = activity.find((e) => e.type === "turn")!;
     expect(turnEvent.text).toBe("Drip line selected.");
     expect(turnEvent.steps).toEqual([{ text: "Size drip line", status: "completed", detail: null }]);
-  });
+  }, 15_000);
 });

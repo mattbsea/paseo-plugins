@@ -20,7 +20,7 @@ export const CREW_LABELS = {
   role: "firstmate.role",
   crewRole: "crew",
   mateRole: "first-mate",
-  taskAgentRole: "task",
+  taskRole: "task",
   taskCrewRole: "task-crew",
   task: "firstmate.task",
   kind: "firstmate.kind",

@@ -171,7 +171,7 @@ async function writeResultAtomic(
 async function isLiveOwnedTaskAgent(paseo: PaseoApi, tasksRoot: string, agentId: string): Promise<boolean> {
   const live = await fetchLiveAgent(paseo, agentId);
   if (live === null || live.status === "closed") return false;
-  if (live.labels[CREW_LABELS.role] !== CREW_LABELS.taskAgentRole) return false;
+  if (live.labels[CREW_LABELS.role] !== CREW_LABELS.taskRole) return false;
   const labeledTaskId = live.labels[CREW_LABELS.task]?.trim() ?? "";
   if (labeledTaskId !== "" && TASK_ID_RE.test(labeledTaskId) && labeledTaskId.length <= 60) {
     try {

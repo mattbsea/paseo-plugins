@@ -213,8 +213,8 @@ export default function contribute(server: PluginServerContext) {
   return () => {
     unregisterRelay();
     unregisterCrewSeen();
-    unregisterRepoFiles();
     tasks.stop();
+    unregisterRepoFiles();
     watches.stop();
   };
 }

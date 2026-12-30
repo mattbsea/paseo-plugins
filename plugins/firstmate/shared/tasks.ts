@@ -11,7 +11,10 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
-import { AgentStatusSchema, CrewReportSchema } from "./fleet";
+import { AgentStatusSchema, CrewReportSchema, SuggestionSchema } from "./fleet";
+
+/** A channel's folder name. */
+export const CHANNEL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 export const TASK_LIFECYCLES = ["queued", "starting", "open", "paused", "moving", "done", "cancelled"] as const;
 export const TaskLifecycleSchema = z.enum(TASK_LIFECYCLES);
@@ -139,6 +142,31 @@ export const TaskFileEntrySchema = z.object({
 });
 export type TaskFileEntry = z.infer<typeof TaskFileEntrySchema>;
 
+/**
+ * A recurring task watch: a script in `<home>/watches/` whose header says which channel its tasks go
+ * to. The script files them through `.requests/`; the list shows it under **Scheduled**.
+ */
+export const ScheduledTaskSchema = z.object({
+  /** The script's file name, which `firstmate.watch.toggle` takes. */
+  name: z.string(),
+  title: z.string(),
+  channel: z.string(),
+  /** The crontab line as written, or null when the header has none. */
+  schedule: z.string().nullable(),
+  enabled: z.boolean(),
+  /** When it next runs if it is on; null when it cannot run. */
+  nextRunAt: z.string().nullable(),
+  lastRunAt: z.string().nullable(),
+  /** Why it cannot run, or null. */
+  invalid: z.string().nullable(),
+  /** Why its last run, or the last task it asked for, failed; null otherwise. */
+  problem: z.string().nullable(),
+  /** The task it filed last, while that is still open. */
+  openTaskId: z.string().nullable(),
+  openTaskState: TaskShownStateSchema.nullable(),
+});
+export type ScheduledTask = z.infer<typeof ScheduledTaskSchema>;
+
 export const TasksOverviewSchema = z.object({
   supported: z.boolean(),
   initialized: z.boolean(),
@@ -148,6 +176,9 @@ export const TasksOverviewSchema = z.object({
   needsUser: z.number().int(),
   brokenChannels: z.array(BrokenChannelSchema),
   brokenTasks: z.array(BrokenTaskSchema),
+  /** The same `data/suggestions.md` entries the board shows. */
+  suggestions: z.array(SuggestionSchema),
+  scheduled: z.array(ScheduledTaskSchema),
 });
 export type TasksOverview = z.infer<typeof TasksOverviewSchema>;
 

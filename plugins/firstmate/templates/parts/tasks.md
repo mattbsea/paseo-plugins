@@ -45,7 +45,7 @@ Accepted request payloads (nothing else is accepted):
 - `{"action": "create-channel", "name": "<Name>", "icon": "<icon>", "purpose": "<one-line purpose>", "requesterAgentId": "<$PASEO_AGENT_ID>"}` (`icon` and `purpose` optional)
 - `{"action": "rename-channel", "slug": "<slug>", "name": "<New Name>", "icon": "<icon>", "purpose": "<purpose>", "requesterAgentId": "<$PASEO_AGENT_ID>"}` (`icon` and `purpose` optional; `general` cannot be renamed)
 - `{"action": "archive-channel", "slug": "<slug>", "archived": true, "requesterAgentId": "<$PASEO_AGENT_ID>"}` (`archived` optional boolean, default `true`; `general` cannot be archived)
-- `{"action": "create-task", "channel": "<slug>", "title": "<short title>", "brief": "<full request and context>", "later": false, "from": "first-mate", "requesterAgentId": "<$PASEO_AGENT_ID>"}` (`channel` optional default `"general"`, `title` and `later` optional, `from` is `"first-mate"` or `"recurring"`)
+- `{"action": "create-task", "channel": "<slug>", "title": "<short title>", "brief": "<full request and context>", "later": false, "from": "first-mate", "requesterAgentId": "<$PASEO_AGENT_ID>"}` (`channel` optional default `"general"`, `title` and `later` optional, `from` is `"first-mate"` or `"recurring"`; only a watch files `"recurring"`, see *Recurring tasks* below)
 - `{"action": "move-task", "id": "<task-id>", "to": "<dest-slug>", "requesterAgentId": "<$PASEO_AGENT_ID>"}`
 
 `done`, `cancel`, and `delete` are **not** accepted in `.requests/` — only the captain presses those
@@ -76,6 +76,39 @@ buttons in Tasks.
   cancel/interrupt (`cancel_agent` / `paseo stop`), answer permissions for, or archive
   (`archive_agent` / `paseo archive`) any `{{roleLabel}}={{taskAgentRole}}` or
   `{{roleLabel}}={{taskCrewRole}}` agent or their workspaces.
+
+### Recurring tasks
+
+Work that repeats is a **watch** (§7) that files a task when it is due: it costs no model time until
+the task itself runs. **Add or change one only on the captain's say-so**, and not with Paseo's own
+schedules, whose runs are not tasks. Write the script in `{{home}}/watches/` and `chmod +x` it:
+
+```sh
+#!/bin/sh
+# schedule: 0 9 * * 1
+# task-channel: general
+# task-title: Check the backups ran
+set -eu
+: "${FIRSTMATE_TASKS_REQUESTS:?this Paseo has no Tasks}"
+mkdir -p "$FIRSTMATE_TASKS_REQUESTS"
+request="$FIRSTMATE_TASKS_REQUESTS/$(date +%Y%m%dT%H%M%S)-$FIRSTMATE_WATCH_NAME-$$"
+cat > "$request.json.tmp" <<EOF
+{"action": "create-task", "from": "recurring", "watch": "$FIRSTMATE_WATCH_NAME",
+ "channel": "general", "title": "Check the backups ran",
+ "brief": "Check that last week's backups ran, and say what you found."}
+EOF
+mv "$request.json.tmp" "$request.json"
+```
+
+- `# task-channel:` or `# task-title:` in the first 20 lines is what lists it under **Scheduled** in
+  Tasks, where the captain switches it off and on. Keep them the same as the request's `channel` and
+  `title`.
+- Always send `"watch": "$FIRSTMATE_WATCH_NAME"`. While the last task that watch filed is still open,
+  a due run makes no new one; the next is made once it is done, cancelled or deleted.
+- Print nothing on stdout: a filed request needs no note to you. The outcome is in the request's
+  `.result.json`, and a refusal (an archived or missing channel) shows on the watch in Tasks.
+- The plugin adds the date to the title. The brief is JSON: keep it on one line, or build the file
+  with a JSON encoder, and never paste text from elsewhere into it unescaped.
 
 ### `add-repo` requests
 

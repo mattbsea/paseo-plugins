@@ -133,6 +133,16 @@ class Tasks(Case):
         self.assertIn('"type": "created"', self.read(os.path.join(folder, "activity.jsonl")))
         self.assertRegex(self.create("éé!!"), r"^task-[a-z0-9]{4}$")
 
+    def test_create_from_a_recurring_watch_keeps_its_name_in_the_history(self):
+        base = ["task", "create", "--title", "Backups", "--brief-file", "-"]
+        result = self.fm(*base, "--from", "recurring", "--watch", "backup-check", stdin="Check the backups.")
+        first = self.read(os.path.join(result["folder"], "activity.jsonl")).splitlines()[0]
+        event = json.loads(first)
+        self.assertEqual((event["type"], event["from"], event["watch"]), ("created", "recurring", "backup-check"))
+        self.fails(2, *base, "--from", "screen", "--watch", "backup-check", stdin="b", containing="recurring")
+        for bad in ("../escape", ".hidden", "a/b", "", "x" * 101, "two words"):
+            self.fails(2, *base, "--from", "recurring", "--watch", bad, stdin="b", containing="--watch")
+
     def test_create_refusals(self):
         base = ["task", "create", "--title", "x", "--brief-file", "-"]
         self.fails(3, *base, "--channel", "nowhere", stdin="b")

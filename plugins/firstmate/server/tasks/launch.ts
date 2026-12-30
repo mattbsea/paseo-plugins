@@ -456,6 +456,8 @@ export async function createTaskAndLaunch(
     brief: string;
     later: boolean;
     from: TaskCreatedFrom;
+    /** The recurring watch that filed it, kept in the task's history. */
+    watch?: string | undefined;
   },
   hooks: LaunchHooks = {},
 ): Promise<TaskListItem> {
@@ -499,6 +501,7 @@ export async function createTaskAndLaunch(
         "-",
       ];
       if (input.later) args.push("--later");
+      if (input.watch !== undefined) args.push("--watch", input.watch);
       const result = await runFmTasks(tasksRoot, args, { stdin: JSON.stringify(runtime) });
       created = TaskListItemSchema.parse({
         ...(result.task as Record<string, unknown>),

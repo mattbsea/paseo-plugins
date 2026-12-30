@@ -786,6 +786,7 @@ export function TaskPage({
       </View>
     );
 
+
   const workersCard =
     workers.length === 0 ? null : (
       <View style={styles.card}>

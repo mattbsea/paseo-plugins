@@ -15,6 +15,15 @@ read before you move.
   - Adds **Workers on other machines** rules in `templates/data/task-charter.md` (only when named by the captain, `list_hosts` lookup, refusing `local-only` repositories on remote hosts, checking the remote clone via `list_workspaces`, recording `serverId`/`machine` frontmatter in `workers/<name>/brief.md`, passing `serverId` on remote agent/workspace calls, and saving the final message to `report.md`).
   - Adds `server/tasks/remote.ts` (`RemoteHosts`) to discover connected hosts' `task-crew` workers with short timeouts, TTL caching, `dispose()` cleanup, and `paseo.parent-server-id` isolation; guards `server/tasks/repo-files.ts` against remote worktree paths that do not exist locally.
   - Adds `offline` runtime state in `bin/fm_tasks/records.py`, surfacing `"Waiting: <machine> offline"` on the Tasks list, task page header, and **Workers** card (with `"on <host>"` chip and `serverId`-aware **Open in Paseo**) without failing when a host is unreachable.
+- **Suggestions, recurring tasks and Scheduled on the Tasks list** (Paseo 0.22+):
+  - **Suggested** shows the board's suggestions with **Start** (a task in the viewed channel, else General,
+    then the suggestion is taken off) and **Dismiss**.
+  - **Recurring tasks** are watches that file a `create-task` request with `"from": "recurring"` and their
+    `"watch"` name. No new task is made while the last from that watch is open; what each watch last filed
+    is in `<tasksRoot>/.recurring/`, and `fm-tasks task create --watch` also keeps the name in the task's
+    history. Recurring titles are dated. Watch scripts now get `FIRSTMATE_TASKS` and
+    `FIRSTMATE_TASKS_REQUESTS`.
+  - **Scheduled** lists those watches with their next run, open task, last failure and on/off switch.
 - **First mate Tasks integration** (Paseo 0.22+):
   - **`.index.md` writer (`server/tasks/index-file.ts`):** atomically writes `<tasksRoot>/.index.md` whenever `tasksRoot` exists (never creating it when uninitialized), highlighting **Needs you** and **To review** first, then active channels and every task.
   - **`.requests/` queue processor (`server/tasks/requests.ts`):** watches/sweeps `<tasksRoot>/.requests/*.json` idempotently with atomic `.result.json` replies, symlink/traversal/malformed-JSON guards, and strict allowlist (`create-channel`, `rename-channel`, `archive-channel`, `create-task`, `move-task` returning a clean step-9 refusal until wired, and `add-repo` forwarded with single-line quoted untrusted fields). Explicitly refuses `done`, `cancel`, `delete`, and unknown actions, and notifies `requesterAgentId` only when it is the configured live first mate or a live task agent owned by a non-closed task record (waiting while mid-turn).

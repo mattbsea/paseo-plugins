@@ -98,6 +98,9 @@ export default function contribute(server: PluginServerContext) {
     watches.remember(paseo);
     tasks.remember(paseo);
     const fleet = await loadFleet(paseo, await readFirstmateConfig(), reports, () => watches.runner.summaries());
+    // A customised pr-watch that reads no tasks is said on the board, where its switch is.
+    const prWatch = await tasks.prWatchWarning().catch(() => null);
+    if (prWatch !== null) fleet.warnings.push(prWatch);
     // A first mate launched before the plugin named its home gets its name the first time the board looks.
     const workspaceId = fleet.mate?.workspaceId ?? null;
     if (workspaceId !== null && fleet.mateInHome) nameHomeOnce(paseo, workspaceId, fleet.home);

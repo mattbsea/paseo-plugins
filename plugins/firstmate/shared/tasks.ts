@@ -12,6 +12,9 @@ import { z } from "zod";
 
 import { AgentStatusSchema, CrewReportSchema } from "./fleet";
 
+/** The Tasks screen's id: the client registers it, and a notification opens it. */
+export const TASKS_SCREEN_ID = "tasks";
+
 export const TASK_LIFECYCLES = ["queued", "starting", "open", "paused", "moving", "done", "cancelled"] as const;
 export const TaskLifecycleSchema = z.enum(TASK_LIFECYCLES);
 export type TaskLifecycle = z.infer<typeof TaskLifecycleSchema>;
@@ -102,6 +105,8 @@ export const TaskListItemSchema = z.object({
   detail: z.string().nullable(),
   updatedAt: z.string(),
   summary: TaskSummarySchema.nullable(),
+  /** Still idle after being nudged for saying it is working: the page offers **Nudge**. */
+  stalled: z.boolean().optional(),
 });
 export type TaskListItem = z.infer<typeof TaskListItemSchema>;
 
@@ -147,6 +152,8 @@ export const TasksOverviewSchema = z.object({
   needsUser: z.number().int(),
   brokenChannels: z.array(BrokenChannelSchema),
   brokenTasks: z.array(BrokenTaskSchema),
+  /** Why task pull requests are not being watched, or null. */
+  prWatchWarning: z.string().nullable().optional(),
 });
 export type TasksOverview = z.infer<typeof TasksOverviewSchema>;
 
@@ -295,6 +302,12 @@ export const sendTaskPrompt = defineRpc({
     id: z.string().min(1),
     prompt: z.string().min(1),
   }),
+  output: z.object({ task: TaskListItemSchema }),
+});
+
+export const nudgeTask = defineRpc({
+  name: "firstmate.tasks.nudge",
+  input: z.object({ id: z.string().min(1) }),
   output: z.object({ task: TaskListItemSchema }),
 });
 

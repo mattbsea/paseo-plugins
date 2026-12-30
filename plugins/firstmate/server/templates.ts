@@ -53,6 +53,7 @@ export const TEMPLATES = {
   steerRelayClipped: "messages/steer-relay-clipped.md",
   steerRelayNoAnswer: "messages/steer-relay-no-answer.md",
   tasksAddRepo: "messages/tasks-add-repo.md",
+  tasksNudge: "messages/tasks-nudge.md",
   tasksRequestResult: "messages/tasks-request-result.md",
   watchOutput: "messages/watch-output.md",
   watchFailed: "messages/watch-failed.md",

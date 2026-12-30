@@ -17,6 +17,9 @@
  * - **Edited** — the captain's copy is kept as it is. When the plugin's version has moved on, the
  *   board says so; deleting the file takes the new one.
  * - **Missing** — written again. Switching a watch off on the board is how it is kept quiet.
+ *
+ * An edited `pr-watch` from before Tasks reads only the backlog. It is kept like any other edit, and
+ * `prWatchTaskWarning` says that task pull requests are not watched.
  */
 import { createHash } from "node:crypto";
 import { chmod, mkdir, open, readdir, readFile, stat, writeFile } from "node:fs/promises";
@@ -160,6 +163,37 @@ export function assessBuiltIn(copy: string | null, template: string): BuiltInSta
     return { rewrite: base !== current, edited: false, outdated: false };
   }
   return { rewrite: false, edited: true, outdated: base !== current };
+}
+
+/** The built-in whose output may be split by task. */
+export const PR_WATCH_NAME = "pr-watch";
+
+export const PR_WATCH_TASKS_WARNING =
+  "watches/pr-watch is your own edited copy, from before Tasks, so task pull requests are not watched. " +
+  "Your copy is kept as it is: delete the file to take FirstMate's version, or add its task scan to yours.";
+
+/**
+ * Whether a `pr-watch` script reads tasks and marks their part with `@task` lines. Only such a
+ * script's output is split by task, so an older copy that prints someone else's text cannot send
+ * anything to a task's agent.
+ */
+export function readsTasks(script: string): boolean {
+  return script.includes("FIRSTMATE_TASKS") && script.includes("@task ");
+}
+
+/** Whether `<home>/watches/pr-watch` reads tasks; false when it is missing or unreadable. */
+export async function prWatchReadsTasks(home: string): Promise<boolean> {
+  const copy = await readOptional(join(home, WATCHES_DIR, PR_WATCH_NAME)).catch(() => null);
+  return copy !== null && readsTasks(copy);
+}
+
+/** What to tell the captain while their edited `pr-watch` leaves tasks unwatched, or null. */
+export async function prWatchTaskWarning(home: string): Promise<string | null> {
+  const copy = await readOptional(join(home, WATCHES_DIR, PR_WATCH_NAME)).catch(() => null);
+  if (copy === null || readsTasks(copy)) return null;
+  const template = await readTemplate(TEMPLATES.watchPr);
+  // An untouched older copy is about to be rewritten, and needs no warning.
+  return assessBuiltIn(copy, template).edited ? PR_WATCH_TASKS_WARNING : null;
 }
 
 async function readOptional(path: string): Promise<string | null> {

@@ -5,7 +5,8 @@ import type { PluginTheme } from "@getpaseo/plugin";
 
 import type { Channel, TaskListItem, TaskShownState, TaskWorker } from "../../shared/tasks";
 
-export const TASKS_SCREEN_ID = "tasks";
+export { TASKS_SCREEN_ID } from "../../shared/tasks";
+
 export const GENERAL_CHANNEL_SLUG = "general";
 
 const CHANNEL_ORDER_STATES: readonly TaskShownState[] = ["working", "waiting", "paused", "queued"];

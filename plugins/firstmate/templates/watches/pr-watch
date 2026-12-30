@@ -9,6 +9,12 @@
 // checks turning red or green. A pull request seen for the first time is only recorded. Nothing
 // changed, nothing printed.
 //
+// The pull requests on the `prs:` line of every Tasks summary.md under $FIRSTMATE_TASKS are read the
+// same way, unless that task is done or cancelled. A task's changes are printed under a line of its
+// own, `@task <id>`, and FirstMate sends everything from that line to the next one to that task's
+// agent instead of the first mate. Keep every piece of GitHub text quoted: a line that starts with
+// `@task` must only ever be this script's.
+//
 // Everything a run finds is printed together, and FirstMate hands it to the first mate as one note: a
 // header line, one `- <owner>/<repo>#<n> <what changed>` line per change, each pull request mentioned
 // with its title and URL, and then GUIDANCE: what the first mate reads is this script's words, so every
@@ -43,10 +49,11 @@ const GUIDANCE = [
   "charter says.",
 ].join("\n");
 const PR_URL = /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/g;
+const TASK_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*-[a-z0-9]{4}$/;
 
 async function main() {
   const started = Date.now();
-  const { readFile, writeFile, rename } = await import("node:fs/promises");
+  const { readFile, readdir, writeFile, rename } = await import("node:fs/promises");
   const { join } = await import("node:path");
   const { execFile } = await import("node:child_process");
 
@@ -89,17 +96,60 @@ async function main() {
         continue;
       }
       if (doneLevel > 0) continue;
-      for (const match of line.matchAll(PR_URL)) {
-        const url = `https://github.com/${match[1]}/${match[2]}/pull/${match[3]}`;
+      for (const url of pullUrls(line)) {
         if (!urls.includes(url)) urls.push(url);
       }
     }
     return urls;
   }
 
+  // A folder's subfolders, by name; none when it cannot be read. Dot folders are Tasks' own.
+  async function folders(path) {
+    try {
+      const entries = await readdir(path, { withFileTypes: true });
+      return entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith(".")).map((entry) => entry.name).sort();
+    } catch {
+      return [];
+    }
+  }
+
+  // Each task not done or cancelled, with the pull requests on its summary's `prs:` line. Only the
+  // lines above the first `## ` heading are the summary's fields; what follows is prose.
+  async function taskPulls(root) {
+    const found = [];
+    if (!root) return found;
+    for (const channel of await folders(root)) {
+      for (const id of await folders(join(root, channel))) {
+        if (!TASK_ID.test(id)) continue;
+        try {
+          const folder = join(root, channel, id);
+          const task = JSON.parse(await readFile(join(folder, "task.json"), "utf8"));
+          if (task.lifecycle === "done" || task.lifecycle === "cancelled") continue;
+          const lines = (await readFile(join(folder, "summary.md"), "utf8")).split(/\r\n?|\n/);
+          const end = lines.findIndex((line) => line.startsWith("## "));
+          const prs = lines.slice(0, end < 0 ? lines.length : end).find((line) => /^\s*prs\s*:/i.test(line));
+          const urls = pullUrls(prs || "");
+          if (urls.length > 0) found.push({ id, urls });
+        } catch {
+          // Being created, moved or written, or not a task: it is read again next run.
+        }
+      }
+    }
+    return found;
+  }
+
+  // The pull requests a piece of text links to, each once, in the order they appear.
+  function pullUrls(text) {
+    return [...new Set([...text.matchAll(PR_URL)].map((match) => `https://github.com/${match[1]}/${match[2]}/pull/${match[3]}`))];
+  }
+
   // Text from GitHub, in double quotes and JSON-escaped: it cannot end its own quotes or break the line.
+  // JSON leaves U+0085, U+2028 and U+2029 as they are, and each can read as a new line, so they are escaped too.
   function quote(text) {
-    return JSON.stringify(String(text ?? ""));
+    return JSON.stringify(String(text ?? "")).replace(
+      /[\u0085\u2028\u2029]/g,
+      (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+    );
   }
 
   // A login as it is when it is one (letters, digits, dashes, a bot's [bot]); quoted when it is not.
@@ -148,7 +198,10 @@ async function main() {
 
   const saved = JSON.parse((await readOptional(statePath)) || "{}");
   const previous = saved.prs && typeof saved.prs === "object" ? saved.prs : {};
-  const urls = backlogPulls((await readOptional(backlogPath)) || "");
+  const backlog = backlogPulls((await readOptional(backlogPath)) || "");
+  const tasks = await taskPulls(process.env.FIRSTMATE_TASKS);
+  // Each pull request is looked up once, however many places link to it.
+  const urls = [...new Set([...backlog, ...tasks.flatMap((task) => task.urls)])];
   if (urls.length === 0) {
     if (Object.keys(previous).length > 0) await writeFile(statePath, `${JSON.stringify({ prs: {} }, null, 2)}\n`);
     return;
@@ -175,7 +228,7 @@ async function main() {
       pull = JSON.parse(await gh(["pr", "view", url, "--json", FIELDS]));
     } catch (error) {
       if (error.code === "ENOENT") throw new Error("gh is not installed, or not on the PATH Paseo runs with");
-      errors.push(`${url}: ${error.message}`);
+      errors.push(`${url}: ${quote(error.message)}`);
       const failures = (before?.failures || 0) + 1;
       const tell = failures >= FAILURES_BEFORE_REPORT && !before?.failureReported;
       if (tell) reports.set(url, [`gh cannot read it (${quote(error.message)}); nothing more about it until it can`]);
@@ -241,22 +294,35 @@ async function main() {
 
   // owner/repo#n, the way GitHub writes a reference.
   const ref = (url) => url.replace(/^https:\/\/github\.com\//, "").replace(/\/pull\//, "#");
-  const mentioned = urls.filter((url) => reports.has(url));
-  const changes = mentioned.flatMap((url) => reports.get(url).map((line) => `- ${ref(url)} ${line}`));
-  const links = mentioned.map((url) => {
-    const title = next[url]?.title;
-    return `${ref(url)}${title ? `: ${quote(title)}` : ""} — ${url}`;
-  });
-  const header = `Pull requests on the backlog, since the last check (${changes.length} ${changes.length === 1 ? "change" : "changes"}):`;
+  // What to say about one place's pull requests, or nothing when none of them changed.
+  function section(heading, linked) {
+    const mentioned = linked.filter((url) => reports.has(url));
+    const changes = mentioned.flatMap((url) => reports.get(url).map((line) => `- ${ref(url)} ${line}`));
+    if (changes.length === 0) return null;
+    const links = mentioned.map((url) => {
+      const title = next[url]?.title;
+      return `${ref(url)}${title ? `: ${quote(title)}` : ""} — ${url}`;
+    });
+    const header = `${heading}, since the last check (${changes.length} ${changes.length === 1 ? "change" : "changes"}):`;
+    return `${header}\n${changes.join("\n")}\n\n${links.join("\n")}\n\n${GUIDANCE}`;
+  }
+  // The backlog's section comes first: from the first `@task` line on, everything belongs to a task.
+  const sections = [
+    section("Pull requests on the backlog", backlog),
+    ...tasks.map((task) => {
+      const body = section(`Pull requests of task ${task.id}`, task.urls);
+      return body === null ? null : `@task ${task.id}\n${body}`;
+    }),
+  ].filter((text) => text !== null);
+
   const temporary = `${statePath}.tmp`;
   await writeFile(temporary, `${JSON.stringify({ prs: next }, null, 2)}\n`);
   await rename(temporary, statePath);
 
-  if (changes.length > 0) {
-    process.stdout.write(`${header}\n${changes.join("\n")}\n\n${links.join("\n")}\n\n${GUIDANCE}\n`);
-  }
+  if (sections.length > 0) process.stdout.write(`${sections.join("\n\n")}\n`);
   if (checked > 0 && errors.length === checked) {
-    process.stderr.write(`gh could not read any of the backlog's pull requests:\n${errors.join("\n")}\n`);
+    const whose = tasks.length > 0 ? "the backlog's and tasks'" : "the backlog's";
+    process.stderr.write(`gh could not read any of ${whose} pull requests:\n${errors.join("\n")}\n`);
     process.exitCode = 1;
   }
 }

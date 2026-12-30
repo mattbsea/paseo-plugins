@@ -22,6 +22,7 @@ import {
   deleteTask,
   readTaskFile,
   retryTask,
+  nudgeTask,
   sendTaskPrompt,
   showTask,
   startTask,
@@ -334,6 +335,7 @@ export function TaskPage({
   const remove = useRpc(deleteTask);
   const changeModel = useRpc(changeTaskModel);
   const sendPrompt = useRpc(sendTaskPrompt);
+  const nudge = useRpc(nudgeTask);
   const toast = useToast();
   const queryClient = useQueryClient();
   const pane = useRef<View>(null);
@@ -602,6 +604,7 @@ export function TaskPage({
   const canStart = task.lifecycle === "queued";
   const canRetry = task.error !== null;
   const canDeleteFailed = task.lifecycle === "starting" && task.error !== null;
+  const canNudge = task.stalled === true && task.lifecycle === "open" && !agentArchived;
   const canChangeModel = task.lifecycle !== "done" && task.lifecycle !== "cancelled" && task.lifecycle !== "moving";
   const canSendActions =
     (summary?.actions.length ?? 0) > 0 &&
@@ -657,6 +660,13 @@ export function TaskPage({
     runAction(changeModel({ id: taskId, provider: selection }), () => {
       refreshAll();
       toast.show(`Model changed to ${selection}.`, { variant: "success" });
+    });
+  }
+
+  function handleNudge(): void {
+    runAction(nudge({ id: taskId }), () => {
+      refreshAll();
+      toast.show("Nudged.", { variant: "success" });
     });
   }
 
@@ -745,6 +755,26 @@ export function TaskPage({
         </View>
       )
     ) : null;
+
+  const stalledCard = canNudge ? (
+    <View style={styles.card}>
+      <Text style={styles.cardTitle}>Stalled</Text>
+      <Text style={styles.muted}>
+        It says it is working, but nothing of this task is running, and it did not carry on when nudged.
+      </Text>
+      <View style={styles.btnsRow}>
+        <IconButton
+          icon="BellRing"
+          label={actionBusy ? "Nudging…" : "Nudge"}
+          showLabel
+          tone="accent"
+          theme={theme}
+          disabled={actionBusy}
+          onPress={handleNudge}
+        />
+      </View>
+    </View>
+  ) : null;
 
   const stepsCard =
     steps.length === 0 ? null : (
@@ -1130,6 +1160,7 @@ export function TaskPage({
               />
             </View>
             {calloutCard}
+            {stalledCard}
             {overviewExpanded ? (
               <ScrollView style={styles.embeddedDetailsScroll} contentContainerStyle={styles.embeddedDetailsBody}>
                 {detailsCards}
@@ -1160,6 +1191,7 @@ export function TaskPage({
             </View>
           </View>
           {calloutCard}
+          {stalledCard}
           {detailsCards}
           {agentArchived ? (
             <Text style={styles.muted}>

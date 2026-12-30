@@ -30,6 +30,7 @@ It runs in the first mate's home with these in its environment:
 | --- | --- |
 | `FIRSTMATE_HOME` | The first mate's home. |
 | `FIRSTMATE_BACKLOG` | The backlog, `data/backlog.md`. |
+| `FIRSTMATE_TASKS` | The Tasks folder; not set until you have turned Tasks on. |
 | `FIRSTMATE_WATCH_NAME` | The script's file name. |
 | `FIRSTMATE_WATCH_STATE` | A directory of its own, kept between runs, to remember what it last saw. |
 
@@ -81,7 +82,11 @@ export FIRSTMATE_WATCH_STATE=$(mktemp -d)
 ## pr-watch
 
 `pr-watch` is FirstMate's own: it reads the backlog for pull request URLs and says when one is merged
-or closed, gets a review or comment, or its checks go red or green. Until you edit it, a new version of
+or closed, gets a review or comment, or its checks go red or green. It also reads the `prs:` line of
+every task that is not done or cancelled, and prints that task's changes under a line `@task <id>`:
+from that line to the next one goes to the task's own agent, once it is between turns, or to the first
+mate when the task has no agent. Only `pr-watch`'s output is split this way. If your own copy is from
+before Tasks, the board says that task pull requests are not watched. Until you edit it, a new version of
 the plugin replaces it; once you have, yours is kept, and the card says when the plugin's has changed —
 delete the file to take the new one. A deleted built-in comes back, so switch it off on the card
 instead.

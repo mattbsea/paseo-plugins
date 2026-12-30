@@ -262,6 +262,7 @@ under a shared **FirstMate Tasks** project, receives `data/task-charter.md` thro
 and respects the **Tasks working at once** queue limit (FIFO automatic drain, skipping **Later** tasks).
 The Files view also adds a **Home / Tasks** toggle while keeping `fm-tasks`-owned record files and `.requests/` read-only.
 When Tasks is supported on Paseo 0.22+, the first mate's rendered charter gains a **Tasks** section (`templates/parts/tasks.md`): it reads `.index.md` (written atomically by the plugin whenever Tasks is initialized), offers once before creating a task without dispatching anything until you say yes, writes only channel `notes.md` (shown read-only on the task page) and `.requests/*.json` (reversible actions only; `done`, `cancel`, and `delete` stay button-only), includes **Needs you** and **To review** tasks in Bearings **Captain's Call**, and never prompts or archives task agents or their workers.
+`pr-watch` also checks the `prs:` line of every open task (`FIRSTMATE_TASKS`), routing each `@task <id>` section to that task's agent (or to the first mate when there is no live agent, while warning on the board and Tasks list if your edited `watches/pr-watch` predates Tasks). The plugin sends Paseo notifications (opening the task) when a task newly enters **Needs you** or **To review**, and nudges open `state: working` tasks once after 30 idle minutes before showing **stalled** with a **Nudge** button.
 
 **Repository clones in `repos/`** are wired behind an opt-in setting (*Use repository clones in
 `repos/`*, off by default), so nothing about today's behaviour changes until you turn it on. When on,
@@ -270,7 +271,7 @@ the plugin uses `data/projects.md` and clones under `repos/`, copies untracked f
 exposes `firstmate.repos.*` calls through `bin/fm-tasks` (including local-only landing under
 `repos/.locks/<name>` with a backup bundle at `backups/<name>.bundle`).
 
-Pause/Resume/Done/Cancel/Reopen controls, PR watches, moving tasks, and repo management screens are not
+Pause/Resume/Done/Cancel/Reopen controls, moving tasks, and repo management screens are not
 built yet; the existing FirstMate board and first mate behave as before. Polling never creates the
 tasks directory until you turn Tasks on, add a channel, or add a task.
 

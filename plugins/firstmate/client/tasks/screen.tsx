@@ -840,6 +840,7 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
     ) : (
       <ScrollView contentContainerStyle={styles.scrollBody} keyboardShouldPersistTaps="handled">
         {tasksQuery.error !== null ? <Banner theme={theme} tone="danger" text={errorText(tasksQuery.error)} /> : null}
+        {data.prWatchWarning ? <Banner theme={theme} tone="warning" text={data.prWatchWarning} /> : null}
         {data.brokenChannels.map((broken) => (
           <Banner
             key={`ch:${broken.slug}`}

@@ -123,9 +123,9 @@ export class TaskActivityTracker {
   }): Promise<void> {
     const tag = await this.resolveTag(input.paseo, input.agentId);
     if (tag === null) return;
-    if (tag.role !== CREW_LABELS.taskAgentRole && tag.role !== CREW_LABELS.taskCrewRole) return;
+    if (tag.role !== CREW_LABELS.taskRole && tag.role !== CREW_LABELS.taskCrewRole) return;
 
-    if (tag.role === CREW_LABELS.taskAgentRole && input.outcome.kind !== "canceled") {
+    if (tag.role === CREW_LABELS.taskRole && input.outcome.kind !== "canceled") {
       try {
         const readTurn =
           input.readTurn ??
@@ -208,16 +208,36 @@ export class TaskActivityTracker {
   }
 }
 
+const DRAIN_FOLLOW_UP_DELAYS_MS = [250, 1500] as const;
+
 export function registerTaskActivityHooks(
   server: PluginLifecycleRegistration,
   readConfig: () => Promise<FirstmateConfig>,
   tracker: TaskActivityTracker,
   drainQueue: (paseo: PaseoApi) => Promise<unknown>,
 ): () => void {
-  const triggerDrain = (paseo: PaseoApi) => {
+  const pendingTimers = new Set<NodeJS.Timeout>();
+  let stopped = false;
+
+  const runDrain = (paseo: PaseoApi) => {
+    if (stopped) return;
     void drainQueue(paseo).catch((error: unknown) => {
       console.warn("[firstmate] queue drain failed:", error);
     });
+  };
+
+  const triggerDrain = (paseo: PaseoApi) => {
+    runDrain(paseo);
+    // Paseo emits agent.turn.after slightly before flipping agent.status to "idle".
+    // Follow up shortly so queued tasks start promptly once the last worker settles.
+    for (const delayMs of DRAIN_FOLLOW_UP_DELAYS_MS) {
+      const timer = setTimeout(() => {
+        pendingTimers.delete(timer);
+        runDrain(paseo);
+      }, delayMs);
+      timer.unref?.();
+      pendingTimers.add(timer);
+    }
   };
 
   const offTurnAfter = server.addHook("agent.turn.after", async (event, { paseo }) => {
@@ -234,19 +254,22 @@ export function registerTaskActivityHooks(
 
   const offClose = server.addHook("agent.close.after", async (event, { paseo }) => {
     const tag = await tracker.resolveTag(paseo, event.agent.id);
-    if (tag === null || tag.role === CREW_LABELS.taskAgentRole || tag.role === CREW_LABELS.taskCrewRole) {
+    if (tag === null || tag.role === CREW_LABELS.taskRole || tag.role === CREW_LABELS.taskCrewRole) {
       triggerDrain(paseo);
     }
   });
 
   const offArchive = server.addHook("agent.archive.after", async (event, { paseo }) => {
     const tag = await tracker.resolveTag(paseo, event.agent.id);
-    if (tag === null || tag.role === CREW_LABELS.taskAgentRole || tag.role === CREW_LABELS.taskCrewRole) {
+    if (tag === null || tag.role === CREW_LABELS.taskRole || tag.role === CREW_LABELS.taskCrewRole) {
       triggerDrain(paseo);
     }
   });
 
   return () => {
+    stopped = true;
+    for (const timer of pendingTimers) clearTimeout(timer);
+    pendingTimers.clear();
     offTurnAfter();
     offClose();
     offArchive();

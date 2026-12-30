@@ -11,6 +11,11 @@ read before you move.
 
 ### Added
 
+- **Task workers (`task-crew`), `crew-seen` clearing, and Workers card** (Paseo 0.22+):
+  - Standardizes `CREW_LABELS.taskRole` (`"task"`) and `CREW_LABELS.taskCrewRole` (`"task-crew"`), aligns `templates/data/task-charter.md` with `subscribe: true`, `task/<id>` branches, `repo-files/`, and `repos/.locks/` rules, and keeps the FirstMate board and steer relay strictly scoped to `firstmate.role=crew`.
+  - Extends `server/crew-seen.ts` to clear `requiresAttention` (`"finished"`) on `firstmate.role=task-crew` children when their parent `firstmate.role=task` agent completes a turn.
+  - Extends `TaskDetail` with merged live/archived `task-crew` agents and `<taskFolder>/workers/<name>/{brief,report}.md` folders (using a dedicated `ReportCache` for closing status lines), adds symlink-safe read-only previews for `workers/<name>/brief.md` and `workers/<name>/report.md`, and follows up queue drainage when a `task-crew` worker settles.
+  - Adds the **Workers** card on the task page (desktop and phone) with status tone/label, closing report line, project chip, `report.md` / `brief.md` preview buttons, and **Open in Paseo** (highlighted when waiting on a permission).
 - **First mate Tasks integration** (Paseo 0.22+):
   - **`.index.md` writer (`server/tasks/index-file.ts`):** atomically writes `<tasksRoot>/.index.md` whenever `tasksRoot` exists (never creating it when uninitialized), highlighting **Needs you** and **To review** first, then active channels and every task.
   - **`.requests/` queue processor (`server/tasks/requests.ts`):** watches/sweeps `<tasksRoot>/.requests/*.json` idempotently with atomic `.result.json` replies, symlink/traversal/malformed-JSON guards, and strict allowlist (`create-channel`, `rename-channel`, `archive-channel`, `create-task`, `move-task` returning a clean step-9 refusal until wired, and `add-repo` forwarded with single-line quoted untrusted fields). Explicitly refuses `done`, `cancel`, `delete`, and unknown actions, and notifies `requesterAgentId` only when it is the configured live first mate or a live task agent owned by a non-closed task record (waiting while mid-turn).

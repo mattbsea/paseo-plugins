@@ -8,6 +8,7 @@ import {
   defaultHome,
   migrateLegacyFiles,
   readFirstmateConfig,
+  resolveDesksRoot,
   resolveHome,
   resolveTasksRoot,
   updateFirstmateConfig,
@@ -195,6 +196,42 @@ describe("the first mate's home", () => {
 
     expect(defaultHome()).toBe(join(pluginDir(), "home"));
     expect(await readFile(join(old, "AGENTS.md"), "utf8")).toBe("charter");
+  });
+});
+
+describe("task settings and desks root", () => {
+  it("resolves desks beside tasks and rejects desks inside home", () => {
+    const config = FirstmateConfigSchema.parse({});
+    expect(resolveTasksRoot(config)).toBe(join(paseoHome, "plugin-data", "firstmate", "tasks"));
+    expect(resolveDesksRoot(config)).toBe(join(paseoHome, "plugin-data", "firstmate", "desks"));
+
+    const custom = FirstmateConfigSchema.parse({ tasksDir: join(paseoHome, "custom", "tasks") });
+    expect(resolveDesksRoot(custom)).toBe(join(paseoHome, "custom", "desks"));
+
+    const insideHome = FirstmateConfigSchema.parse({
+      home: join(paseoHome, "root", "home"),
+      tasksDir: join(paseoHome, "root", "home", "tasks"),
+    });
+    expect(() => resolveDesksRoot(insideHome)).toThrow(/outside/i);
+  });
+
+  it("refuses non-integer/zero tasksLimit and direct cheapskate tasksProvider", async () => {
+    await expect(updateFirstmateConfig({ tasksLimit: 0 })).rejects.toThrow(/1 or more/i);
+    await expect(updateFirstmateConfig({ tasksLimit: 1.5 })).rejects.toThrow(/whole number/i);
+    await expect(updateFirstmateConfig({ tasksProvider: "cheapskate/auto" })).rejects.toThrow(/cheapskate/i);
+
+    const saved = await updateFirstmateConfig({
+      tasksLimit: 5,
+      tasksProvider: "claude/claude-sonnet-4-5",
+      tasksModeId: "acceptEdits",
+      tasksProjectId: "prj_abc123",
+    });
+    expect(saved).toMatchObject({
+      tasksLimit: 5,
+      tasksProvider: "claude/claude-sonnet-4-5",
+      tasksModeId: "acceptEdits",
+      tasksProjectId: "prj_abc123",
+    });
   });
 });
 

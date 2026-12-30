@@ -16,14 +16,20 @@ import {
   BrokenTaskSchema,
   ChannelSchema,
   TaskListItemSchema,
+  changeTaskModel as changeTaskModelRpc,
   createChannel as createChannelRpc,
+  createTask as createTaskRpc,
+  deleteTask as deleteTaskRpc,
   editChannel as editChannelRpc,
   initTasks as initTasksRpc,
   loadTasks as loadTasksRpc,
   readTaskFile as readTaskFileRpc,
   renameChannel as renameChannelRpc,
+  retryTask as retryTaskRpc,
+  sendTaskPrompt as sendTaskPromptRpc,
   setChannelArchived as setChannelArchivedRpc,
   showTask as showTaskRpc,
+  startTask as startTaskRpc,
   type Channel,
   type TaskDetail,
   type TaskFileEntry,
@@ -37,7 +43,18 @@ import { resolveTasksRoot } from "../config";
 import { readTextFile, resolveInHome } from "../files";
 import { listAgents } from "../fleet";
 import type { PaseoAgent, PaseoApi } from "../host-types";
+import { TaskActivityTracker, registerTaskActivityHooks } from "./activity";
+import { registerTaskOpenHook } from "./charter";
 import { FmTasksError, runFmTasks } from "./command";
+import {
+  changeTaskAgentModel,
+  createTaskAndLaunch,
+  deleteFailedTask,
+  drainTaskQueue,
+  retryFailedTask,
+  sendTaskAgentPrompt,
+  startQueuedTask,
+} from "./launch";
 
 const MAX_TASK_FILES = 200;
 
@@ -172,7 +189,7 @@ export async function loadTasksOverview(
       brokenTasks: BrokenTaskSchema.array().parse(taskResult.broken ?? []),
     };
   } catch (error) {
-    if (error instanceof FmTasksError && error.code === "not_found" && !(await rootExists(tasksRoot))) {
+    if (error instanceof FmTasksError && (error.code === "not-found" || error.code === "not_found") && !(await rootExists(tasksRoot))) {
       return {
         supported: true,
         initialized: false,
@@ -298,6 +315,18 @@ function formatActivityText(event: Record<string, unknown>): string {
     if (channel !== null) return `Created in #${channel}${from === null ? "" : ` (${from})`}.`;
     return explicit ?? "Task created.";
   }
+  if (type === "message") {
+    return explicit === null ? "You sent a message." : `You: ${explicit}`;
+  }
+  if (type === "model") {
+    const provider = firstString(event.provider);
+    const model = firstString(event.model);
+    if (provider !== null) return `Changed model to ${model === null ? provider : `${provider}/${model}`}.`;
+    return explicit ?? "Model changed.";
+  }
+  if (type === "queued") {
+    return event.reason === "later" ? "Queued for later." : "Queued (waiting for a free slot).";
+  }
   if (type === "lifecycle") {
     const action = firstString(event.action);
     if (action === "fail") {
@@ -403,6 +432,7 @@ export async function loadTaskDetail(
   tasksRoot: string,
   id: string,
   runtime: Record<string, RuntimeEntry> = {},
+  paseo?: PaseoApi,
 ): Promise<TaskDetail> {
   const result = await runFmTasks(tasksRoot, ["task", "show", id, "--activity", "--runtime", "-"], {
     stdin: JSON.stringify(runtime),
@@ -425,7 +455,18 @@ export async function loadTaskDetail(
   }
   const files = await listTaskFiles(taskFolder);
 
-  return { task, brief, steps, updates, files };
+  let agentArchived = false;
+  if (paseo !== undefined && task.agentId !== null) {
+    try {
+      const refreshed = await paseo.agents.ref(task.agentId).refresh();
+      const archivedAt = refreshed?.agent?.archivedAt;
+      agentArchived = typeof archivedAt === "string" && archivedAt !== "";
+    } catch {
+      agentArchived = false;
+    }
+  }
+
+  return { task, brief, steps, updates, files, agentArchived };
 }
 
 export async function readTaskProducedFile(tasksRoot: string, taskId: string, path: string) {
@@ -435,10 +476,37 @@ export async function readTaskProducedFile(tasksRoot: string, taskId: string, pa
   return readTextFile(filesDir, path);
 }
 
-export function registerTasks(server: PluginServerContext, readConfig: () => Promise<FirstmateConfig>): void {
+export interface TasksRegistration {
+  drainQueue: (paseo: PaseoApi) => Promise<void>;
+  stop: () => void;
+}
+
+export function registerTasks(
+  server: PluginServerContext,
+  readConfig: () => Promise<FirstmateConfig>,
+): TasksRegistration {
+  const activity = new TaskActivityTracker();
+
   async function tasksRoot(): Promise<string> {
     return resolveTasksRoot(await readConfig());
   }
+
+  const launchHooks = {
+    collectRuntime: collectTaskRuntime,
+    rootExists,
+    markMessageLogged: (agentId: string, messageId: string) => activity.markMessageLogged(agentId, messageId),
+  };
+
+  async function drainQueue(paseo: PaseoApi): Promise<void> {
+    const root = await tasksRoot();
+    if (!(await rootExists(root))) return;
+    await drainTaskQueue(paseo, readConfig, root, launchHooks);
+  }
+
+  const offOpen = registerTaskOpenHook(server, readConfig, (agentId, labels) => {
+    activity.rememberAgent(agentId, labels);
+  });
+  const offActivity = registerTaskActivityHooks(server, readConfig, activity, drainQueue);
 
   server.handle(loadTasksRpc, async (_input, { paseo }) => {
     const supported = await daemonSupportsTasks();
@@ -452,7 +520,7 @@ export function registerTasks(server: PluginServerContext, readConfig: () => Pro
 
   server.handle(showTaskRpc, async ({ id }, { paseo }) => {
     const runtime = await collectTaskRuntime(paseo);
-    return loadTaskDetail(await tasksRoot(), id, runtime);
+    return loadTaskDetail(await tasksRoot(), id, runtime, paseo);
   });
 
   server.handle(readTaskFileRpc, async ({ taskId, path }) => readTaskProducedFile(await tasksRoot(), taskId, path));
@@ -472,4 +540,36 @@ export function registerTasks(server: PluginServerContext, readConfig: () => Pro
   server.handle(setChannelArchivedRpc, async (input) => ({
     channel: await archiveTaskChannel(await tasksRoot(), input),
   }));
+
+  server.handle(createTaskRpc, async (input, { paseo }) => ({
+    task: await createTaskAndLaunch(paseo, readConfig, await tasksRoot(), input, launchHooks),
+  }));
+
+  server.handle(startTaskRpc, async ({ id }, { paseo }) => ({
+    task: await startQueuedTask(paseo, readConfig, await tasksRoot(), id, launchHooks),
+  }));
+
+  server.handle(retryTaskRpc, async ({ id }, { paseo }) => ({
+    task: await retryFailedTask(paseo, readConfig, await tasksRoot(), id, launchHooks),
+  }));
+
+  server.handle(deleteTaskRpc, async ({ id }, { paseo }) =>
+    deleteFailedTask(paseo, readConfig, await tasksRoot(), id, launchHooks),
+  );
+
+  server.handle(changeTaskModelRpc, async ({ id, provider }, { paseo }) => ({
+    task: await changeTaskAgentModel(paseo, readConfig, await tasksRoot(), id, provider, launchHooks),
+  }));
+
+  server.handle(sendTaskPromptRpc, async ({ id, prompt }, { paseo }) => ({
+    task: await sendTaskAgentPrompt(paseo, await tasksRoot(), id, prompt, launchHooks),
+  }));
+
+  return {
+    drainQueue,
+    stop() {
+      offOpen();
+      offActivity();
+    },
+  };
 }

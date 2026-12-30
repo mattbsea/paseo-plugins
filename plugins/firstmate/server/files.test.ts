@@ -5,11 +5,13 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   FileChangedError,
+  assertEditableTasksPath,
   cleanRelative,
   findFiles,
   listDirectory,
   readTextFile,
   replaceTextIfUnchanged,
+  requireTasksRoot,
   writeTextFile,
 } from "./files";
 import { listWatches } from "./watch-files";
@@ -259,5 +261,34 @@ describe("replaceTextIfUnchanged", () => {
       replaceTextIfUnchanged(dir, "data/backlog.md", "theirs\n", "mine", { afterStaging: () => rm(path) }),
     ).rejects.toBeInstanceOf(FileChangedError);
     expect((await readdir(join(dir, "data"))).sort()).toEqual(["fix-login"]);
+  });
+});
+
+describe("tasks root file helpers", () => {
+  it("guards fm-tasks-owned paths and finds files under extra roots with prefix", async () => {
+    const dir = await home();
+    const tasks = join(dir, "..", "tasks-" + Math.random().toString(36).slice(2));
+    tempDirs.push(tasks);
+    await expect(requireTasksRoot(tasks)).rejects.toThrow(/Turn Tasks on/i);
+
+    await mkdir(join(tasks, "garden", "demo-abcd", "files"), { recursive: true });
+    const summaryPath = join(tasks, "garden", "demo-abcd", "summary.md");
+    await writeFile(summaryPath, "state: working\n");
+    expect(await requireTasksRoot(tasks)).toBe(tasks);
+
+    expect(() => assertEditableTasksPath("garden/demo-abcd/summary.md")).not.toThrow();
+    expect(() => assertEditableTasksPath("garden/demo-abcd/task.json")).toThrow(/fm-tasks/i);
+    expect(() => assertEditableTasksPath("garden/demo-abcd/activity.jsonl")).toThrow(/fm-tasks/i);
+    expect(() => assertEditableTasksPath("garden/demo-abcd/brief.md")).toThrow(/fm-tasks/i);
+    expect(() => assertEditableTasksPath("garden/channel.md")).toThrow(/fm-tasks/i);
+    expect(() => assertEditableTasksPath(".index.md")).toThrow(/fm-tasks/i);
+    expect(() => assertEditableTasksPath(".moves/demo-abcd.json")).toThrow(/fm-tasks/i);
+    expect(() => assertEditableTasksPath(".trash/old")).toThrow(/fm-tasks/i);
+
+    const found = await findFiles(dir, [summaryPath, "AGENTS.md"], { tasks });
+    expect(found).toEqual({
+      "AGENTS.md": "AGENTS.md",
+      [summaryPath]: "tasks:garden/demo-abcd/summary.md",
+    });
   });
 });

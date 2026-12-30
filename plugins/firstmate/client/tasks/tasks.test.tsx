@@ -23,17 +23,34 @@ vi.mock("react-native", () => {
     Pressable: host("Pressable"),
     ScrollView: host("ScrollView"),
     ActivityIndicator: host("ActivityIndicator"),
+    Keyboard: { addListener: () => ({ remove() {} }) },
     Platform: { OS: "ios", select: (options: Record<string, unknown>) => options.ios ?? options.default },
   };
 });
 
 vi.mock("@getpaseo/plugin/client", () => ({
   openExternalUrl: async () => {},
+  usePaseo: () => ({
+    providers: {
+      listAvailable: async () => ({ providers: [{ provider: "claude", available: true }] }),
+      listModels: async () => ({ models: [{ id: "claude-sonnet-4-5", label: "Sonnet", isSelectable: true }] }),
+      listModes: async () => ({ modes: [{ id: "bypassPermissions", label: "Bypass" }] }),
+    },
+  }),
   useRpc: () => async () => ({}),
   useSettings: () => mockState.display,
 }));
 
 vi.mock("@getpaseo/plugin/client/react-native", () => ({
+  FlatList: (props: Record<string, unknown>) => {
+    const data = (props.data as unknown[]) ?? [];
+    const renderItem = props.renderItem as ((info: { item: unknown; index: number }) => unknown) | undefined;
+    return createElement(
+      "FlatList",
+      props,
+      (data.length === 0 ? props.ListEmptyComponent : data.map((item, index) => renderItem?.({ item, index }))) as never,
+    );
+  },
   Icon: (props: Record<string, unknown>) => createElement("Icon", props),
   Modal: Object.assign(
     (props: Record<string, unknown>) => (props.open ? createElement("Modal", props, props.children as never) : null),
@@ -44,6 +61,7 @@ vi.mock("@getpaseo/plugin/client/react-native", () => ({
 }));
 
 vi.mock("@getpaseo/plugin/client/ui", () => ({
+  AgentChat: (props: Record<string, unknown>) => createElement("AgentChat", props),
   SidebarRow: (props: Record<string, unknown>) =>
     createElement("SidebarRow", props, props.trailing as never),
 }));
@@ -302,14 +320,16 @@ describe("TasksScreen", () => {
     brokenTasks: [],
   };
 
-  it("renders wide split list + read-only task page without answer buttons or composer", () => {
-    mockState.overview = sampleOverview;
+  it("renders wide split list with Add a task bar, question buttons, and embedded AgentChat for live open task", () => {
+    const liveTask = { ...sampleOverview.tasks[0]!, agentId: "agent-live", provider: "claude", model: "claude-sonnet-4-5" };
+    mockState.overview = { ...sampleOverview, tasks: [liveTask] };
     mockState.detail = {
-      task: sampleOverview.tasks[0]!,
+      task: liveTask,
       brief: "Water the raised beds.",
       steps: [{ text: "Choose the watering line", status: "in_progress", detail: null }],
       updates: [{ key: "u1", at: "2026-12-30T14:00:00Z", kind: "turn", text: "Asked you." }],
       files: [{ name: "layout.md", path: "layout.md", size: 40, modifiedMs: 100 }],
+      agentArchived: false,
     };
 
     let tree!: ReturnType<typeof create>;
@@ -320,6 +340,7 @@ describe("TasksScreen", () => {
           layout: { compact: false, platform: "web" },
           params: { id: "t-q" },
           openScreen() {},
+          navigation: { openAgent() {}, openWorkspace() {} },
         } as never),
       );
     });
@@ -327,10 +348,92 @@ describe("TasksScreen", () => {
     expect(text).toContain("Needs you");
     expect(text).toContain("Plan the raised-bed irrigation");
     expect(text).toContain("Drip line or soaker hose?");
-    expect(text).toContain("layout.md");
-    expect(text).toContain("Read-only view");
-    expect(text).not.toContain("Use drip");
-    expect(text).not.toContain("Message this task");
+    expect(text).toContain("Drip");
+    expect(text).toContain("Change model");
+    expect(text).toContain("Open in Paseo");
+    expect(text).toContain("Later");
+    expect(text).toContain("Add");
+    expect(tree.root.findAllByType("AgentChat" as never)).toHaveLength(1);
+  });
+
+  it("omits AgentChat on done, cancelled, and archived tasks so Unarchive cannot bypass Reopen", () => {
+    for (const variant of [
+      { lifecycle: "done" as const, state: "done" as const, agentArchived: false },
+      { lifecycle: "cancelled" as const, state: "cancelled" as const, agentArchived: false },
+      { lifecycle: "open" as const, state: "waiting" as const, agentArchived: true },
+    ]) {
+      const closedTask = {
+        ...sampleOverview.tasks[0]!,
+        agentId: "agent-arch",
+        lifecycle: variant.lifecycle,
+        state: variant.state,
+      };
+      mockState.overview = { ...sampleOverview, tasks: [closedTask] };
+      mockState.detail = {
+        task: closedTask,
+        brief: "Done task.",
+        steps: [],
+        updates: [],
+        files: [],
+        agentArchived: variant.agentArchived,
+      };
+      let tree!: ReturnType<typeof create>;
+      act(() => {
+        tree = create(
+          createElement(TasksScreen, {
+            theme: THEME,
+            layout: { compact: false, platform: "web" },
+            params: { id: "t-q" },
+            openScreen() {},
+            navigation: { openAgent() {}, openWorkspace() {} },
+          } as never),
+        );
+      });
+      expect(tree.root.findAllByType("AgentChat" as never)).toHaveLength(0);
+    }
+  });
+
+  it("renders Start for queued tasks and Try again + Delete for failed starting tasks", () => {
+    const queuedTask = task("t-que", "garden", "Queued task", { lifecycle: "queued", state: "queued" });
+    mockState.overview = { ...sampleOverview, tasks: [queuedTask] };
+    mockState.detail = { task: queuedTask, brief: "Do later.", steps: [], updates: [], files: [], agentArchived: false };
+    let queuedTree!: ReturnType<typeof create>;
+    act(() => {
+      queuedTree = create(
+        createElement(TasksScreen, {
+          theme: THEME,
+          layout: { compact: false, platform: "web" },
+          params: { id: "t-que" },
+          openScreen() {},
+        } as never),
+      );
+    });
+    expect(collectText(queuedTree.toJSON())).toContain("Start");
+    expect(queuedTree.root.findAllByType("AgentChat" as never)).toHaveLength(0);
+
+    const failedTask = task("t-fail", "garden", "Failed task", {
+      lifecycle: "starting",
+      state: "needs-you",
+      error: "auto mode rejected on Haiku",
+    });
+    mockState.overview = { ...sampleOverview, tasks: [failedTask] };
+    mockState.detail = { task: failedTask, brief: "Start me.", steps: [], updates: [], files: [], agentArchived: false };
+    let failedTree!: ReturnType<typeof create>;
+    act(() => {
+      failedTree = create(
+        createElement(TasksScreen, {
+          theme: THEME,
+          layout: { compact: false, platform: "web" },
+          params: { id: "t-fail" },
+          openScreen() {},
+        } as never),
+      );
+    });
+    const failedText = collectText(failedTree.toJSON());
+    expect(failedText).toContain("auto mode rejected on Haiku");
+    expect(failedText).toContain("Try again");
+    expect(failedText).toContain("Delete");
+    expect(failedTree.root.findAllByType("AgentChat" as never)).toHaveLength(0);
   });
 
   it("renders compact phone task page with Tasks back button", () => {
@@ -341,6 +444,7 @@ describe("TasksScreen", () => {
       steps: [{ text: "Choose the watering line", status: "in_progress", detail: null }],
       updates: [],
       files: [],
+      agentArchived: false,
     };
     let tree!: ReturnType<typeof create>;
     act(() => {

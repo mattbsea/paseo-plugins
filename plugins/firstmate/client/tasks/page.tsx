@@ -1,25 +1,40 @@
 /**
- * Read-only task page over a task folder (`3-task-page` / `6-phone` mockups).
- * Conversation, composer, answer buttons (step 3), live workers (step 5), and
- * moving / lifecycle buttons (steps 6 and 9) are intentionally excluded here.
+ * Task page (`3-task-page` / `6-phone` mockups): restated request, question
+ * card with clickable answer buttons, Start / Try again / Delete / Change model
+ * / Open in Paseo controls, Steps, Siblings, Files, Updates, and embedded
+ * `<AgentChat>` for live open/paused/starting tasks.
+ *
+ * Trial 7 guard: `<AgentChat>` renders an enabled **Unarchive** button for
+ * archived agents, which would bypass FirstMate's Reopen flow. `<AgentChat>`
+ * is therefore omitted on `done`, `cancelled`, `queued`, `moving`, failed
+ * `starting`, and archived/gone agents.
  */
 import type { PluginTheme } from "@getpaseo/plugin";
 import { openExternalUrl, useRpc, type PluginHostNavigationActions } from "@getpaseo/plugin/client";
-import { Icon, Modal, useToast } from "@getpaseo/plugin/client/react-native";
-import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { FlatList, Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/react-native";
+import { AgentChat } from "@getpaseo/plugin/client/ui";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 
 import {
+  changeTaskModel,
+  deleteTask,
   readTaskFile,
+  retryTask,
+  sendTaskPrompt,
   showTask,
+  startTask,
   type Channel,
   type TaskFileEntry,
   type TaskListItem,
   type TaskStep,
 } from "../../shared/tasks";
 import { relativeTime } from "../format";
+import { hostHasAgentChat } from "../host-chat";
+import { useKeyboardOverlap } from "../keyboard";
 import { Markdown } from "../markdown";
+import { useModelOptions } from "../models";
 import { FONT_SIZE, lineHeightFor } from "../type-scale";
 import { Banner, IconButton, MONOSPACE, Spinner, errorText } from "../ui";
 import { ChannelBadge } from "./channel-modal";
@@ -34,6 +49,7 @@ import {
   updateTimeLabel,
 } from "./format";
 import { withAlpha } from "./icons";
+import { TASKS_QUERY_KEY } from "./query";
 
 function TaskFileModal({
   theme,
@@ -120,6 +136,113 @@ function TaskFileModal({
   );
 }
 
+function ChangeTaskModelModal({
+  theme,
+  compact,
+  open,
+  currentValue,
+  busy,
+  onOpenChange,
+  onSelect,
+}: {
+  theme: PluginTheme;
+  compact: boolean;
+  open: boolean;
+  currentValue: string;
+  busy: boolean;
+  onOpenChange: (open: boolean) => void;
+  onSelect: (selection: string) => void;
+}) {
+  const models = useModelOptions();
+  const [query, setQuery] = useState("");
+  const available = useMemo(
+    () => models.options.filter((option) => !option.value.startsWith("cheapskate/")),
+    [models.options],
+  );
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (needle === "") return available;
+    return available.filter((option) =>
+      `${option.label} ${option.detail ?? ""} ${option.value}`.toLowerCase().includes(needle),
+    );
+  }, [available, query]);
+  const colors = theme.colors;
+
+  return (
+    <Modal title="Change model" open={open} onOpenChange={onOpenChange}>
+      <Modal.Content scrollable={false} style={{ flex: 1 }} contentContainerStyle={{ flex: 1, padding: compact ? 12 : 16, gap: 10 }}>
+        <TextInput
+          value={query}
+          onChangeText={setQuery}
+          placeholder={models.loading ? "Loading models…" : "Search models"}
+          placeholderTextColor={colors.foregroundMuted}
+          autoCorrect={false}
+          autoCapitalize="none"
+          autoFocus={!compact}
+          style={{
+            color: colors.foreground,
+            fontSize: FONT_SIZE.subtitle,
+            paddingHorizontal: 12,
+            paddingVertical: 10,
+            borderRadius: 8,
+            borderWidth: 1,
+            borderColor: colors.border,
+            backgroundColor: colors.surface1,
+          }}
+        />
+        <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.caption }}>
+          {filtered.length === available.length
+            ? `${available.length} models`
+            : `${filtered.length} of ${available.length}`}
+        </Text>
+        <FlatList
+          data={filtered}
+          keyExtractor={(option) => option.value}
+          style={{ flex: 1 }}
+          keyboardShouldPersistTaps="handled"
+          ListEmptyComponent={
+            <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.small, padding: 16, textAlign: "center" }}>
+              {models.loading ? "Loading models…" : "No matching models."}
+            </Text>
+          }
+          renderItem={({ item }) => {
+            const active = item.value === currentValue;
+            return (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={item.detail ? `${item.label}, ${item.detail}` : item.label}
+                disabled={busy}
+                onPress={() => {
+                  onSelect(item.value);
+                  onOpenChange(false);
+                }}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 10,
+                  paddingVertical: 10,
+                  paddingHorizontal: 8,
+                  borderBottomWidth: 1,
+                  borderBottomColor: colors.border,
+                  backgroundColor: active ? withAlpha(colors.accent, "18") : "transparent",
+                }}
+              >
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={{ color: colors.foreground, fontSize: FONT_SIZE.body }}>{item.label}</Text>
+                  {item.detail ? (
+                    <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.caption }}>{item.detail}</Text>
+                  ) : null}
+                </View>
+                {active ? <Icon name="Check" size={16} color={colors.accent} /> : null}
+              </Pressable>
+            );
+          }}
+        />
+      </Modal.Content>
+    </Modal>
+  );
+}
+
 function StepRow({
   theme,
   step,
@@ -195,17 +318,42 @@ export function TaskPage({
   onSelectTask: (id: string) => void;
 }) {
   const show = useRpc(showTask);
+  const start = useRpc(startTask);
+  const retry = useRpc(retryTask);
+  const remove = useRpc(deleteTask);
+  const changeModel = useRpc(changeTaskModel);
+  const sendPrompt = useRpc(sendTaskPrompt);
   const toast = useToast();
+  const queryClient = useQueryClient();
+  const pane = useRef<View>(null);
+  const keyboard = useKeyboardOverlap(pane);
+
   const [pageWidth, setPageWidth] = useState(0);
   const [stepsExpanded, setStepsExpanded] = useState(!compact);
+  const [overviewExpanded, setOverviewExpanded] = useState(!compact);
   const [showBrief, setShowBrief] = useState(false);
   const [openFile, setOpenFile] = useState<TaskFileEntry | null>(null);
+  const [modelModalOpen, setModelModalOpen] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
 
   const detailQuery = useQuery({
     queryKey: ["firstmate", "tasks", "detail", taskId],
     queryFn: () => show({ id: taskId }),
     refetchInterval: pollSeconds * 1000,
   });
+
+  function refreshAll(): void {
+    void queryClient.invalidateQueries({ queryKey: TASKS_QUERY_KEY });
+    void queryClient.invalidateQueries({ queryKey: ["firstmate", "tasks", "detail", taskId] });
+  }
+
+  function runAction<T>(promise: Promise<T>, onSuccess: (result: T) => void): void {
+    setActionBusy(true);
+    promise
+      .then(onSuccess)
+      .catch((caught: unknown) => toast.error(errorText(caught)))
+      .finally(() => setActionBusy(false));
+  }
 
   const fallbackTask = allTasks.find((item) => item.id === taskId) ?? null;
   const detail = detailQuery.data ?? null;
@@ -227,6 +375,7 @@ export function TaskPage({
         paddingBottom: 10,
         borderBottomWidth: 1,
         borderBottomColor: colors.border,
+        flexShrink: 0,
       },
       chip: {
         flexDirection: "row" as const,
@@ -242,11 +391,35 @@ export function TaskPage({
       chipText: { color: colors.foreground, fontSize: FONT_SIZE.caption, fontWeight: "500" as const },
       spacer: { flex: 1 },
       body: { padding: compact ? 14 : 24, gap: 12, maxWidth: 900, width: "100%" as const, alignSelf: "center" as const },
+      embeddedTop: {
+        paddingHorizontal: compact ? 14 : 24,
+        paddingTop: compact ? 10 : 14,
+        paddingBottom: 10,
+        gap: 8,
+        borderBottomWidth: 1,
+        borderBottomColor: colors.border,
+        flexShrink: 0,
+      },
+      embeddedDetailsScroll: {
+        maxHeight: compact ? 220 : 250,
+      },
+      embeddedDetailsBody: {
+        paddingTop: 6,
+        paddingBottom: 6,
+        gap: 10,
+      },
       title: {
         color: colors.foreground,
         fontSize: compact ? FONT_SIZE.heading : FONT_SIZE.display,
         fontWeight: "600" as const,
         lineHeight: lineHeightFor(compact ? FONT_SIZE.heading : FONT_SIZE.display),
+      },
+      titleCompact: {
+        color: colors.foreground,
+        fontSize: compact ? FONT_SIZE.subtitle : FONT_SIZE.heading,
+        fontWeight: "600" as const,
+        lineHeight: lineHeightFor(compact ? FONT_SIZE.subtitle : FONT_SIZE.heading),
+        flexShrink: 1,
       },
       lead: { color: colors.foreground, fontSize: FONT_SIZE.body, lineHeight: lineHeightFor(FONT_SIZE.body), opacity: 0.9 },
       meta: { color: colors.foregroundMuted, fontSize: FONT_SIZE.small, lineHeight: lineHeightFor(FONT_SIZE.small) },
@@ -256,7 +429,7 @@ export function TaskPage({
         backgroundColor: colors.surface1,
         borderRadius: 12,
         paddingHorizontal: compact ? 12 : 16,
-        paddingVertical: compact ? 11 : 13,
+        paddingVertical: compact ? 10 : 12,
         gap: 8,
       },
       cardHeadingRow: {
@@ -272,6 +445,7 @@ export function TaskPage({
         letterSpacing: 0.6,
         textTransform: "uppercase" as const,
       },
+      btnsRow: { flexDirection: "row" as const, flexWrap: "wrap" as const, gap: 8, paddingTop: 2 },
       twoCol: { flexDirection: "row" as const, gap: 12, alignItems: "flex-start" as const },
       col: { flex: 1, minWidth: 0, gap: 12 },
       filesWrap: { flexDirection: "row" as const, flexWrap: "wrap" as const, gap: 8 },
@@ -335,8 +509,31 @@ export function TaskPage({
     null;
   const files = detail?.files ?? [];
   const updates = detail?.updates ?? [];
+  const agentArchived = detail?.agentArchived === true;
+
+  // Trial 7: omit <AgentChat> on closed/archived/gone/unlaunched tasks so Paseo's
+  // enabled Unarchive button can never revive an agent outside Reopen.
+  const canEmbedChat =
+    hostHasAgentChat &&
+    task.agentId !== null &&
+    (task.lifecycle === "open" ||
+      task.lifecycle === "paused" ||
+      (task.lifecycle === "starting" && task.error === null)) &&
+    !agentArchived &&
+    task.detail !== "agent gone";
+
+  const canStart = task.lifecycle === "queued";
+  const canRetry = task.error !== null;
+  const canDeleteFailed = task.lifecycle === "starting" && task.error !== null;
+  const canChangeModel = task.lifecycle !== "done" && task.lifecycle !== "cancelled" && task.lifecycle !== "moving";
+  const canSendActions =
+    (summary?.actions.length ?? 0) > 0 &&
+    task.agentId !== null &&
+    !agentArchived &&
+    (task.lifecycle === "open" || task.lifecycle === "paused");
+
   const openAgent =
-    task.agentId !== null && navigation !== undefined
+    task.agentId !== null && !agentArchived && navigation !== undefined
       ? () => navigation.openAgent({ agentId: task.agentId! })
       : null;
 
@@ -348,6 +545,129 @@ export function TaskPage({
         : null;
   const calloutTone = task.state === "to-review" ? theme.colors.statusSuccess : theme.colors.statusWarning;
   const updatedText = relativeTime(task.updatedAt);
+
+  function handleStart(): void {
+    runAction(start({ id: taskId }), (res) => {
+      refreshAll();
+      if (res.task.error !== null) {
+        toast.show(`Task failed to start: ${res.task.error}`, { variant: "warning" });
+      } else {
+        toast.show("Task started.", { variant: "success" });
+      }
+    });
+  }
+
+  function handleRetry(): void {
+    runAction(retry({ id: taskId }), (res) => {
+      refreshAll();
+      if (res.task.error !== null) {
+        toast.show(`Still failed: ${res.task.error}`, { variant: "warning" });
+      } else {
+        toast.show("Task launched.", { variant: "success" });
+      }
+    });
+  }
+
+  function handleDelete(): void {
+    runAction(remove({ id: taskId }), () => {
+      void queryClient.invalidateQueries({ queryKey: TASKS_QUERY_KEY });
+      toast.show("Task moved to trash.", { variant: "success" });
+      onBack();
+    });
+  }
+
+  function handleChangeModel(selection: string): void {
+    runAction(changeModel({ id: taskId, provider: selection }), () => {
+      refreshAll();
+      toast.show(`Model changed to ${selection}.`, { variant: "success" });
+    });
+  }
+
+  function handleActionPrompt(label: string, prompt: string): void {
+    runAction(sendPrompt({ id: taskId, prompt }), () => {
+      refreshAll();
+      toast.show(`Sent "${label}".`, { variant: "success" });
+    });
+  }
+
+  const calloutCard =
+    calloutText !== null || canSendActions || canStart || canRetry || canDeleteFailed ? (
+      calloutText === null && !canSendActions && canStart ? (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Queued</Text>
+          <Text style={styles.muted}>This task has not started yet.</Text>
+          <View style={styles.btnsRow}>
+            <IconButton
+              icon="Play"
+              label={actionBusy ? "Starting…" : "Start"}
+              showLabel
+              tone="accent"
+              theme={theme}
+              disabled={actionBusy}
+              onPress={handleStart}
+            />
+          </View>
+        </View>
+      ) : (
+        <View
+          style={[
+            styles.card,
+            calloutText !== null
+              ? {
+                  borderColor: withAlpha(calloutTone, "88"),
+                  backgroundColor: withAlpha(calloutTone, "14"),
+                }
+              : null,
+          ]}
+        >
+          <Text style={[styles.cardTitle, calloutText !== null ? { color: calloutTone } : null]}>
+            {calloutText !== null ? stateLabel : "Actions"}
+          </Text>
+          {calloutText === null ? null : <Text style={styles.rowText}>{calloutText}</Text>}
+          {task.error !== null && summary?.hold !== null && summary?.hold !== undefined && summary.hold !== task.error ? (
+            <Text style={styles.muted}>{summary.hold}</Text>
+          ) : null}
+          <View style={styles.btnsRow}>
+            {canSendActions
+              ? (summary?.actions ?? []).map((action, index) => (
+                  <IconButton
+                    key={`${index}:${action.label}`}
+                    icon={index === 0 ? "Check" : "MessageSquare"}
+                    label={action.label}
+                    showLabel
+                    tone={index === 0 ? "accent" : "default"}
+                    theme={theme}
+                    disabled={actionBusy}
+                    onPress={() => handleActionPrompt(action.label, action.prompt)}
+                  />
+                ))
+              : null}
+            {canRetry ? (
+              <IconButton
+                icon="RotateCcw"
+                label={actionBusy ? "Retrying…" : "Try again"}
+                showLabel
+                tone="accent"
+                theme={theme}
+                disabled={actionBusy}
+                onPress={handleRetry}
+              />
+            ) : null}
+            {canDeleteFailed ? (
+              <IconButton
+                icon="Trash2"
+                label="Delete"
+                showLabel
+                tone="danger"
+                theme={theme}
+                disabled={actionBusy}
+                onPress={handleDelete}
+              />
+            ) : null}
+          </View>
+        </View>
+      )
+    ) : null;
 
   const stepsCard =
     steps.length === 0 ? null : (
@@ -490,9 +810,46 @@ export function TaskPage({
     );
 
   const rightStack = [siblingsCard, filesCard].filter((card) => card !== null);
+  const detailsCards = (
+    <>
+      {leadText === "" ? null : <Text style={styles.lead}>{leadText}</Text>}
+      {hasSeparateBrief ? (
+        <Pressable accessibilityRole="button" onPress={() => setShowBrief((current) => !current)}>
+          <Text style={styles.link}>{showBrief ? "Hide original request" : "Show original request"}</Text>
+        </Pressable>
+      ) : null}
+      {hasSeparateBrief && showBrief ? (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Original request</Text>
+          <Text style={styles.muted}>{brief}</Text>
+        </View>
+      ) : null}
+      {summary === null && detail !== null && detailQuery.error === null ? (
+        <Text style={styles.muted}>No summary yet. Folder: tasks/{task.channel}/{task.id}/</Text>
+      ) : null}
+      {twoColumn && (stepsCard !== null || rightStack.length > 0) ? (
+        <View style={styles.twoCol}>
+          {stepsCard === null ? null : <View style={styles.col}>{stepsCard}</View>}
+          {rightStack.length === 0 ? null : <View style={styles.col}>{rightStack}</View>}
+        </View>
+      ) : (
+        <>
+          {stepsCard}
+          {siblingsCard}
+          {filesCard}
+        </>
+      )}
+      {summaryExtraCard}
+      {updatesCard}
+    </>
+  );
 
   return (
-    <View style={styles.root} onLayout={(event) => setPageWidth(event.nativeEvent.layout.width)}>
+    <View
+      ref={pane}
+      style={[styles.root, canEmbedChat ? { paddingBottom: keyboard } : null]}
+      onLayout={(event) => setPageWidth(event.nativeEvent.layout.width)}
+    >
       <View style={styles.header}>
         {compact ? (
           <Pressable accessibilityRole="button" style={styles.chip} onPress={onBack}>
@@ -520,90 +877,113 @@ export function TaskPage({
           </>
         )}
         <View style={styles.spacer} />
+        {canStart ? (
+          <IconButton
+            icon="Play"
+            label="Start"
+            showLabel={!compact}
+            tone="accent"
+            theme={theme}
+            disabled={actionBusy}
+            onPress={handleStart}
+          />
+        ) : null}
+        {canChangeModel ? (
+          <IconButton
+            icon="Cpu"
+            label="Change model"
+            showLabel={!compact}
+            theme={theme}
+            disabled={actionBusy}
+            onPress={() => setModelModalOpen(true)}
+          />
+        ) : null}
         {openAgent === null ? null : (
-          <IconButton icon="ExternalLink" label="Open in Paseo" showLabel theme={theme} onPress={openAgent} />
+          <IconButton icon="ExternalLink" label="Open in Paseo" showLabel={!compact} theme={theme} onPress={openAgent} />
         )}
         {compact ? null : (
           <IconButton icon="X" label="Close task" theme={theme} onPress={onBack} />
         )}
       </View>
 
-      <ScrollView contentContainerStyle={styles.body}>
-        {detailQuery.error !== null ? <Banner theme={theme} tone="danger" text={errorText(detailQuery.error)} /> : null}
-
-        <View style={{ gap: 6 }}>
-          <Text style={styles.title}>{task.title}</Text>
-          {leadText === "" ? null : <Text style={styles.lead}>{leadText}</Text>}
-          {hasSeparateBrief ? (
-            <Pressable accessibilityRole="button" onPress={() => setShowBrief((current) => !current)}>
-              <Text style={styles.link}>{showBrief ? "Hide original request" : "Show original request"}</Text>
-            </Pressable>
-          ) : null}
-          {hasSeparateBrief && showBrief ? (
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>Original request</Text>
-              <Text style={styles.muted}>{brief}</Text>
+      {canEmbedChat ? (
+        <>
+          <View style={styles.embeddedTop}>
+            {detailQuery.error !== null ? <Banner theme={theme} tone="danger" text={errorText(detailQuery.error)} /> : null}
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                <Text style={styles.titleCompact} numberOfLines={2}>
+                  {task.title}
+                </Text>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                  {task.state === "working" ? (
+                    <Spinner size={12} color={stateColor} />
+                  ) : (
+                    <Icon name={taskStateIcon(task.state)} size={12} color={stateColor} />
+                  )}
+                  <Text style={[styles.meta, { color: stateColor, fontWeight: "600" }]}>{stateLabel}</Text>
+                  {compact ? <Text style={styles.meta}>· {channelName}</Text> : null}
+                  {updatedText === "" ? null : <Text style={styles.meta}>· {updatedText}</Text>}
+                </View>
+              </View>
+              <IconButton
+                icon={overviewExpanded ? "ChevronUp" : "ChevronDown"}
+                label={overviewExpanded ? "Hide details" : "Details"}
+                showLabel
+                theme={theme}
+                onPress={() => setOverviewExpanded((current) => !current)}
+              />
             </View>
+            {calloutCard}
+            {overviewExpanded ? (
+              <ScrollView style={styles.embeddedDetailsScroll} contentContainerStyle={styles.embeddedDetailsBody}>
+                {detailsCards}
+              </ScrollView>
+            ) : null}
+          </View>
+          <View style={{ flex: 1, minHeight: 0 }}>
+            <AgentChat agentId={task.agentId!} testID="firstmate-task-chat" />
+          </View>
+        </>
+      ) : (
+        <ScrollView contentContainerStyle={styles.body}>
+          {detailQuery.error !== null ? <Banner theme={theme} tone="danger" text={errorText(detailQuery.error)} /> : null}
+          <View style={{ gap: 6 }}>
+            <Text style={styles.title}>{task.title}</Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+              {task.state === "working" ? (
+                <Spinner size={13} color={stateColor} />
+              ) : (
+                <Icon name={taskStateIcon(task.state)} size={13} color={stateColor} />
+              )}
+              <Text style={[styles.meta, { color: stateColor, fontWeight: "600" }]}>{stateLabel}</Text>
+              {compact ? <Text style={styles.meta}>· {channelName}</Text> : null}
+              {updatedText === "" ? null : <Text style={styles.meta}>· updated {updatedText}</Text>}
+              {calloutText === null && task.detail !== null ? (
+                <Text style={styles.meta}>· {task.detail}</Text>
+              ) : null}
+            </View>
+          </View>
+          {calloutCard}
+          {detailsCards}
+          {agentArchived ? (
+            <Text style={styles.muted}>
+              Conversation hidden while this task's agent is archived.
+            </Text>
           ) : null}
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-            {task.state === "working" ? (
-              <Spinner size={13} color={stateColor} />
-            ) : (
-              <Icon name={taskStateIcon(task.state)} size={13} color={stateColor} />
-            )}
-            <Text style={[styles.meta, { color: stateColor, fontWeight: "600" }]}>{stateLabel}</Text>
-            {compact ? <Text style={styles.meta}>· {channelName}</Text> : null}
-            {updatedText === "" ? null : <Text style={styles.meta}>· updated {updatedText}</Text>}
-            {calloutText === null && task.detail !== null ? (
-              <Text style={styles.meta}>· {task.detail}</Text>
-            ) : null}
-          </View>
-        </View>
-
-        {calloutText === null ? null : (
-          <View
-            style={[
-              styles.card,
-              {
-                borderColor: withAlpha(calloutTone, "88"),
-                backgroundColor: withAlpha(calloutTone, "14"),
-              },
-            ]}
-          >
-            <Text style={[styles.cardTitle, { color: calloutTone }]}>{stateLabel}</Text>
-            <Text style={styles.rowText}>{calloutText}</Text>
-            {task.error !== null && summary?.hold !== null && summary?.hold !== undefined && summary.hold !== task.error ? (
-              <Text style={styles.muted}>{summary.hold}</Text>
-            ) : null}
-          </View>
-        )}
-
-        {summary === null && detail !== null && detailQuery.error === null ? (
-          <Text style={styles.muted}>No summary yet. Read-only view of tasks/{task.channel}/{task.id}/</Text>
-        ) : null}
-
-        {twoColumn && (stepsCard !== null || rightStack.length > 0) ? (
-          <View style={styles.twoCol}>
-            {stepsCard === null ? null : <View style={styles.col}>{stepsCard}</View>}
-            {rightStack.length === 0 ? null : <View style={styles.col}>{rightStack}</View>}
-          </View>
-        ) : (
-          <>
-            {stepsCard}
-            {siblingsCard}
-            {filesCard}
-          </>
-        )}
-
-        {summaryExtraCard}
-        {updatesCard}
-
-        <Text style={[styles.muted, { paddingTop: 4 }]}>
-          Folder: tasks/{task.channel}/{task.id}/ · Read-only view
-        </Text>
-      </ScrollView>
+        </ScrollView>
+      )}
 
       <TaskFileModal theme={theme} taskId={task.id} file={openFile} onClose={() => setOpenFile(null)} />
+      <ChangeTaskModelModal
+        theme={theme}
+        compact={compact}
+        open={modelModalOpen}
+        currentValue={model ?? ""}
+        busy={actionBusy}
+        onOpenChange={setModelModalOpen}
+        onSelect={handleChangeModel}
+      />
     </View>
   );
 }

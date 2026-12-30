@@ -152,6 +152,7 @@ export const TaskDetailSchema = z.object({
   steps: z.array(TaskStepSchema),
   updates: z.array(TaskUpdateRowSchema),
   files: z.array(TaskFileEntrySchema),
+  agentArchived: z.boolean().optional(),
 });
 export type TaskDetail = z.infer<typeof TaskDetailSchema>;
 
@@ -222,4 +223,52 @@ export const setChannelArchived = defineRpc({
     archived: z.boolean(),
   }),
   output: z.object({ channel: ChannelSchema }),
+});
+
+export const createTask = defineRpc({
+  name: "firstmate.tasks.create",
+  input: z.object({
+    channel: z.string().min(1).default("general"),
+    title: z.string().optional(),
+    brief: z.string().min(1),
+    later: z.boolean().default(false),
+    from: TaskCreatedFromSchema.default("screen"),
+  }),
+  output: z.object({ task: TaskListItemSchema }),
+});
+
+export const startTask = defineRpc({
+  name: "firstmate.tasks.start",
+  input: z.object({ id: z.string().min(1) }),
+  output: z.object({ task: TaskListItemSchema }),
+});
+
+export const retryTask = defineRpc({
+  name: "firstmate.tasks.retry",
+  input: z.object({ id: z.string().min(1) }),
+  output: z.object({ task: TaskListItemSchema }),
+});
+
+export const deleteTask = defineRpc({
+  name: "firstmate.tasks.delete",
+  input: z.object({ id: z.string().min(1) }),
+  output: z.object({ id: z.string(), trashed: z.string() }),
+});
+
+export const changeTaskModel = defineRpc({
+  name: "firstmate.tasks.model.change",
+  input: z.object({
+    id: z.string().min(1),
+    provider: z.string().min(1),
+  }),
+  output: z.object({ task: TaskListItemSchema }),
+});
+
+export const sendTaskPrompt = defineRpc({
+  name: "firstmate.tasks.prompt",
+  input: z.object({
+    id: z.string().min(1),
+    prompt: z.string().min(1),
+  }),
+  output: z.object({ task: TaskListItemSchema }),
 });

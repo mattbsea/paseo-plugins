@@ -153,6 +153,32 @@ export async function renameProject(projectId: string, name: string): Promise<vo
   if (result.code !== 0) throw new Error(`paseo project rename failed: ${cliError(result)}`);
 }
 
+/**
+ * Registers a directory as a Paseo project via `paseo project create`, returning
+ * its `projectId`, or `null` when the CLI binary is unavailable.
+ */
+export async function createProject(directoryPath: string): Promise<string | null> {
+  const cli = await paseoCli();
+  if (cli === null) return null;
+  const result = await spawnCli(
+    cli,
+    ["project", "create", directoryPath, "--home", paseoHome(), "--json"],
+    CLI_TIMEOUT_MS,
+  );
+  if (result.code !== 0) throw new Error(`paseo project create failed: ${cliError(result)}`);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result.stdout);
+  } catch {
+    throw new Error(`paseo project create returned unreadable output: ${result.stdout.trim()}`);
+  }
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const record = parsed as Record<string, unknown>;
+  const nested = typeof record.project === "object" && record.project !== null ? (record.project as Record<string, unknown>) : null;
+  const projectId = nested?.projectId ?? record.projectId;
+  return typeof projectId === "string" && projectId !== "" ? projectId : null;
+}
+
 /** Whether a `paseo --version` string is 0.22 or newer, the first release with managed workspaces. */
 export function supportsTasksVersion(raw: string): boolean {
   const match = raw.trim().match(/^v?(\d+)\.(\d+)/);

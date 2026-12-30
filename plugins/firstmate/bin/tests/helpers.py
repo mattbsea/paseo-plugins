@@ -30,7 +30,9 @@ class Case(unittest.TestCase):
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="fm-tasks-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        environment = mock.patch.dict(os.environ, {**GIT_ENV, "HOME": self.tmp})
+        self.user_home = os.path.join(self.tmp, "userhome")
+        os.makedirs(self.user_home, exist_ok=True)
+        environment = mock.patch.dict(os.environ, {**GIT_ENV, "HOME": self.user_home})
         environment.start()
         self.addCleanup(environment.stop)
         for name in list(os.environ):

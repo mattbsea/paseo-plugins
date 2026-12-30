@@ -8,10 +8,11 @@ import { useRpc, useSettings, type PluginScreenProps } from "@getpaseo/plugin/cl
 import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 
 import { displaySettings } from "../../shared/settings";
-import { initTasks, setChannelArchived, type Channel, type TaskListItem } from "../../shared/tasks";
+import { createTask, initTasks, setChannelArchived, type Channel, type TaskListItem } from "../../shared/tasks";
+import { isSendKey, type WebKeyPressEvent } from "../keys";
 import { FONT_SIZE, lineHeightFor } from "../type-scale";
 import { Banner, IconButton, Spinner, errorText } from "../ui";
 import { ChannelBadge, EditChannelModal, NewChannelModal } from "./channel-modal";
@@ -357,6 +358,203 @@ function ChannelSection({
             : null}
         </View>
       )}
+    </View>
+  );
+}
+
+function AddTaskBar({
+  theme,
+  compact,
+  narrow,
+  activeChannels,
+  defaultChannelSlug,
+  onCreated,
+}: {
+  theme: PluginTheme;
+  compact: boolean;
+  narrow: boolean;
+  activeChannels: readonly Channel[];
+  defaultChannelSlug: string;
+  onCreated: (task: TaskListItem) => void;
+}) {
+  const create = useRpc(createTask);
+  const toast = useToast();
+  const [draft, setDraft] = useState("");
+  const [later, setLater] = useState(false);
+  const [channelSlug, setChannelSlug] = useState(defaultChannelSlug);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    setChannelSlug(defaultChannelSlug);
+  }, [defaultChannelSlug]);
+
+  const effectiveChannel = activeChannels.some((channel) => channel.slug === channelSlug)
+    ? channelSlug
+    : activeChannels.some((channel) => channel.slug === GENERAL_CHANNEL_SLUG)
+      ? GENERAL_CHANNEL_SLUG
+      : (activeChannels[0]?.slug ?? GENERAL_CHANNEL_SLUG);
+  const selectedChannel = activeChannels.find((channel) => channel.slug === effectiveChannel) ?? null;
+  const selectedChannelLabel =
+    selectedChannel?.name ?? (effectiveChannel === GENERAL_CHANNEL_SLUG ? "General" : effectiveChannel);
+  const canAdd = !submitting && draft.trim() !== "";
+  const colors = theme.colors;
+
+  function submit(): void {
+    const brief = draft.trim();
+    if (brief === "" || submitting) return;
+    setSubmitting(true);
+    create({ channel: effectiveChannel, brief, later, from: "screen" })
+      .then(({ task }) => {
+        setDraft("");
+        setLater(false);
+        if (task.error !== null) {
+          toast.show(`Task created, failed to start: ${task.error}`, { variant: "warning" });
+        } else if (task.lifecycle === "queued") {
+          toast.show(later ? "Task queued for later." : "Task queued (limit reached).", { variant: "info" });
+        }
+        onCreated(task);
+      })
+      .catch((caught: unknown) => toast.error(errorText(caught)))
+      .finally(() => setSubmitting(false));
+  }
+
+  return (
+    <View
+      style={{
+        marginHorizontal: compact || narrow ? 14 : 24,
+        marginTop: 8,
+        marginBottom: compact ? 14 : 16,
+        borderWidth: 1,
+        borderColor: colors.border,
+        borderRadius: 14,
+        backgroundColor: colors.surface1,
+        paddingHorizontal: 14,
+        paddingVertical: 10,
+        gap: 8,
+      }}
+    >
+      <TextInput
+        value={draft}
+        onChangeText={setDraft}
+        placeholder="Add a task…"
+        placeholderTextColor={colors.foregroundMuted}
+        accessibilityLabel="Add a task"
+        multiline
+        editable={!submitting}
+        onKeyPress={
+          Platform.OS === "web" && !compact
+            ? (event: WebKeyPressEvent) => {
+                if (!isSendKey(event.nativeEvent)) return;
+                event.preventDefault();
+                submit();
+              }
+            : undefined
+        }
+        style={{
+          color: colors.foreground,
+          fontSize: FONT_SIZE.body,
+          minHeight: 24,
+          maxHeight: 96,
+          padding: 0,
+        }}
+      />
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Task channel: ${selectedChannelLabel}`}
+          disabled={submitting || activeChannels.length === 0}
+          onPress={() => setPickerOpen(true)}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
+            paddingHorizontal: 10,
+            paddingVertical: 4,
+            borderRadius: 999,
+            borderWidth: 1,
+            borderColor: colors.border,
+            backgroundColor: colors.surface0,
+            maxWidth: 180,
+          }}
+        >
+          <ChannelBadge theme={theme} icon={selectedChannel?.icon ?? "hash"} size={16} iconSize={10} radius={4} />
+          <Text style={{ color: colors.foreground, fontSize: FONT_SIZE.caption, fontWeight: "500", flexShrink: 1 }} numberOfLines={1}>
+            {selectedChannelLabel}
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Queue for later"
+          accessibilityState={{ selected: later }}
+          disabled={submitting}
+          onPress={() => setLater((value) => !value)}
+          style={{
+            paddingHorizontal: 11,
+            paddingVertical: 4,
+            borderRadius: 999,
+            borderWidth: 1,
+            borderColor: later ? withAlpha(colors.accent, "88") : colors.border,
+            backgroundColor: later ? withAlpha(colors.accent, "20") : colors.surface0,
+          }}
+        >
+          <Text
+            style={{
+              color: later ? colors.accent : colors.foregroundMuted,
+              fontSize: FONT_SIZE.caption,
+              fontWeight: later ? "600" : "500",
+            }}
+          >
+            Later
+          </Text>
+        </Pressable>
+        <View style={{ flex: 1 }} />
+        <IconButton
+          icon={submitting ? "Loader" : "Plus"}
+          label={submitting ? "Adding…" : "Add"}
+          showLabel
+          tone="accent"
+          theme={theme}
+          disabled={!canAdd}
+          onPress={submit}
+        />
+      </View>
+
+      <Modal title="Task channel" open={pickerOpen} onOpenChange={setPickerOpen}>
+        <Modal.Content contentContainerStyle={{ padding: 14, gap: 6 }}>
+          {activeChannels.map((channel) => {
+            const active = channel.slug === effectiveChannel;
+            return (
+              <Pressable
+                key={channel.slug}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                onPress={() => {
+                  setChannelSlug(channel.slug);
+                  setPickerOpen(false);
+                }}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 10,
+                  paddingHorizontal: 10,
+                  paddingVertical: 9,
+                  borderRadius: 10,
+                  borderWidth: 1,
+                  borderColor: active ? withAlpha(colors.accent, "66") : "transparent",
+                  backgroundColor: active ? withAlpha(colors.accent, "18") : "transparent",
+                }}
+              >
+                <ChannelBadge theme={theme} icon={channel.icon} size={22} iconSize={13} />
+                <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT_SIZE.body }} numberOfLines={1}>
+                  {channel.name}
+                </Text>
+                {active ? <Icon name="Check" size={16} color={colors.accent} /> : null}
+              </Pressable>
+            );
+          })}
+        </Modal.Content>
+      </Modal>
     </View>
   );
 }
@@ -873,6 +1071,24 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
       )}
 
       {listContent}
+
+      {data?.supported === true ? (
+        <AddTaskBar
+          theme={theme}
+          compact={compact}
+          narrow={showSplit}
+          activeChannels={grouped.activeChannels}
+          defaultChannelSlug={
+            grouped.selectedChannel !== null && !grouped.selectedChannel.archived
+              ? grouped.selectedChannel.slug
+              : GENERAL_CHANNEL_SLUG
+          }
+          onCreated={(created) => {
+            refresh();
+            selectTask(created.id);
+          }}
+        />
+      ) : null}
     </View>
   );
 

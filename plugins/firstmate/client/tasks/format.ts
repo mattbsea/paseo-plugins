@@ -3,7 +3,13 @@
  */
 import type { PluginTheme } from "@getpaseo/plugin";
 
-import type { Channel, TaskListItem, TaskShownState, TaskWorker } from "../../shared/tasks";
+import {
+  isWorkerWaitingOffline,
+  type Channel,
+  type TaskListItem,
+  type TaskShownState,
+  type TaskWorker,
+} from "../../shared/tasks";
 
 export const TASKS_SCREEN_ID = "tasks";
 export const GENERAL_CHANNEL_SLUG = "general";
@@ -278,6 +284,15 @@ export function taskWorkerDisplay(theme: PluginTheme, worker: TaskWorker): TaskW
         ? `Waiting on ${worker.pendingPermissions} permission${worker.pendingPermissions === 1 ? "" : "s"}`
         : null;
 
+  if (isWorkerWaitingOffline(worker)) {
+    return {
+      label: "offline",
+      color: colors.statusWarning,
+      running: false,
+      needsPermission: false,
+      subtitle: `Waiting: ${worker.hostName ?? "another machine"} offline`,
+    };
+  }
   if (worker.pendingPermissions > 0) {
     return { label: "needs input", color: colors.statusWarning, running: false, needsPermission: true, subtitle };
   }
@@ -306,18 +321,25 @@ export function taskWorkerDisplay(theme: PluginTheme, worker: TaskWorker): TaskW
       if (worker.hasReport) {
         return { label: "done", color: colors.foregroundMuted, running: false, needsPermission: false, subtitle };
       }
-      if (worker.status === null) {
-        return { label: "recorded", color: colors.foregroundMuted, running: false, needsPermission: false, subtitle };
-      }
       if (worker.archived || worker.status === "closed") {
         return { label: "closed", color: colors.foregroundMuted, running: false, needsPermission: false, subtitle };
+      }
+      if (worker.status === null) {
+        return { label: "recorded", color: colors.foregroundMuted, running: false, needsPermission: false, subtitle };
       }
       return { label: "idle", color: colors.foregroundMuted, running: false, needsPermission: false, subtitle };
   }
 }
 
+/** The state's own words: a detail that already opens with them, "Waiting: nas offline", stands in for them. */
+export function taskStateLine(task: Pick<TaskListItem, "state" | "detail">): string {
+  const label = taskStateLabel(task.state);
+  return task.detail?.startsWith(`${label}:`) === true ? task.detail : label;
+}
+
 export function taskStatusSubtitle(task: TaskListItem): string {
   const label = taskStateLabel(task.state);
+  if (taskStateLine(task) !== label) return taskStateLine(task);
   if (task.state === "queued") return task.detail ? `${label} · ${task.detail}` : `${label} · Starts when you say`;
   if (task.detail) return `${label} · ${task.detail}`;
   return label;

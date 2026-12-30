@@ -167,8 +167,26 @@ export const TaskWorkerSchema = z.object({
   briefPath: z.string().nullable(),
   hasReport: z.boolean(),
   reportPath: z.string().nullable(),
+  /** The host of a worker on another machine; null for one on this server. */
+  serverId: z.string().nullable().optional(),
+  hostName: z.string().nullable().optional(),
+  hostOnline: z.boolean().nullable().optional(),
 });
 export type TaskWorker = z.infer<typeof TaskWorkerSchema>;
+
+/** Whether a worker has reported an end, so its machine being away no longer holds the task up. */
+export function isWorkerFinished(worker: Pick<TaskWorker, "archived" | "report" | "hasReport">): boolean {
+  if (worker.archived) return true;
+  const state = worker.report?.state;
+  if (state === "done" || state === "failed" || state === "resolved") return true;
+  return state === undefined && worker.hasReport;
+}
+
+export function isWorkerWaitingOffline(
+  worker: Pick<TaskWorker, "archived" | "report" | "hasReport" | "hostOnline">,
+): boolean {
+  return worker.hostOnline === false && !isWorkerFinished(worker);
+}
 
 export const TaskDetailSchema = z.object({
   task: TaskListItemSchema,

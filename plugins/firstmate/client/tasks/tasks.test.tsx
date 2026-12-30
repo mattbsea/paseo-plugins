@@ -621,3 +621,101 @@ describe("TasksScreen", () => {
     expect(text).toContain("Tap timer is on outlet 2.");
   });
 });
+
+describe("workers on other machines", () => {
+  const remoteWorker = {
+    key: "worker:pump:w-r",
+    name: "pump",
+    agentId: "w-r",
+    title: "Check the pump",
+    project: "garden-controller",
+    status: "running" as const,
+    archived: false,
+    report: null,
+    pendingPermissions: 0,
+    cwd: "/remote/wt",
+    updatedAt: "2026-12-30T14:00:00Z",
+    hasBrief: true,
+    briefPath: "workers/pump/brief.md",
+    hasReport: false,
+    reportPath: null,
+    serverId: "srv_laptop",
+    hostName: "laptop",
+    hostOnline: true,
+  };
+
+  function render(waiting: TaskListItem, worker: unknown, opened: unknown[], compact = false) {
+    mockState.overview = {
+      supported: true,
+      initialized: true,
+      tasksRoot: "/tasks",
+      channels: [channel("general", "General")],
+      tasks: [waiting],
+      needsUser: 0,
+      brokenChannels: [],
+      brokenTasks: [],
+    };
+    mockState.detail = {
+      task: waiting,
+      brief: "Water the beds.",
+      steps: [],
+      updates: [],
+      files: [],
+      workers: [worker],
+      agentArchived: false,
+    } as TaskDetail;
+    let tree!: ReturnType<typeof create>;
+    act(() => {
+      tree = create(
+        createElement(TasksScreen, {
+          theme: THEME,
+          layout: { compact, platform: "web" },
+          params: compact ? {} : { id: waiting.id },
+          openScreen() {},
+          navigation: {
+            openAgent(input: unknown) {
+              opened.push(input);
+            },
+            openWorkspace() {},
+          },
+        } as never),
+      );
+    });
+    return tree;
+  }
+
+  function openWorker(tree: ReturnType<typeof create>): void {
+    const button = tree.root
+      .findAllByType("Pressable" as never)
+      .find((node) => node.props.accessibilityLabel === "Open worker Check the pump in Paseo");
+    act(() => {
+      button!.props.onPress();
+    });
+  }
+
+  it("opens a remote worker on its own host", () => {
+    const opened: unknown[] = [];
+    const tree = render(task("t-r", "general", "Water", { state: "working" }), remoteWorker, opened);
+    expect(collectText(tree.toJSON())).toContain("on laptop");
+    openWorker(tree);
+    expect(opened).toEqual([{ agentId: "w-r", serverId: "srv_laptop" }]);
+  });
+
+  it("shows Waiting: <machine> offline on the list, the page and the Workers card", () => {
+    const waiting = task("t-r", "general", "Water", { detail: "Waiting: laptop offline" });
+    const offline = { ...remoteWorker, status: null, hostOnline: false };
+
+    const wide = collectText(render(waiting, offline, []).toJSON());
+    // The list row, the page's state line and the worker card each say it once, never "Waiting · Waiting".
+    expect(wide.split("Waiting: laptop offline").length - 1).toBeGreaterThanOrEqual(3);
+    expect(wide).not.toContain("Waiting · Waiting");
+    expect(wide).toContain("offline");
+
+    const phone = render(waiting, offline, [], true);
+    expect(collectText(phone.toJSON())).toContain(": laptop offline");
+
+    const display = taskWorkerDisplay(THEME, offline);
+    expect(display).toMatchObject({ label: "offline", running: false, subtitle: "Waiting: laptop offline" });
+    expect(taskWorkerDisplay(THEME, { ...offline, report: { state: "done", text: "pumped" } }).label).toBe("done");
+  });
+});

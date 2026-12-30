@@ -38,6 +38,7 @@ import {
   type TaskUpdateRow,
   type TaskWorker,
   type TasksOverview,
+  isWorkerWaitingOffline,
 } from "../../shared/tasks";
 import { daemonSupportsTasks } from "../cli";
 import { resolveTasksRoot } from "../config";
@@ -58,6 +59,13 @@ import {
   sendTaskAgentPrompt,
   startQueuedTask,
 } from "./launch";
+import {
+  EMPTY_REMOTE_SNAPSHOT,
+  RemoteHosts,
+  parseWorkerHost,
+  readInitialPrompt,
+  type RemoteSnapshot,
+} from "./remote";
 import { CHANNEL_SLUG_RE, TaskRequestsProcessor, type MoveTaskHook } from "./requests";
 
 const MAX_TASK_FILES = 200;
@@ -71,6 +79,8 @@ interface RuntimeEntry {
   workersRunning?: number;
   permission?: boolean;
   stalled?: boolean;
+  /** Machines, comma-separated, holding unfinished workers that cannot be reached. */
+  offline?: string;
 }
 
 function mapAgentStatus(agent: PaseoAgent): NonNullable<RuntimeEntry["agent"]> {
@@ -115,17 +125,60 @@ export function buildTaskRuntime(
   return runtime;
 }
 
-async function collectTaskRuntime(paseo: PaseoApi): Promise<Record<string, RuntimeEntry>> {
+async function subdirectories(path: string): Promise<string[]> {
+  try {
+    const dirents = await readdir(path, { withFileTypes: true });
+    return dirents.filter((entry) => entry.isDirectory() && !entry.name.startsWith(".")).map((entry) => entry.name);
+  } catch {
+    return [];
+  }
+}
+
+/** Marks each task holding unfinished work on a machine that cannot be reached. */
+export async function addOfflineMachines(
+  runtime: Record<string, RuntimeEntry>,
+  tasksRoot: string,
+  remote: RemoteSnapshot,
+): Promise<void> {
+  for (const channel of await subdirectories(tasksRoot)) {
+    for (const taskId of await subdirectories(join(tasksRoot, channel))) {
+      const folders = await scanTaskWorkerFolders(join(tasksRoot, channel, taskId));
+      const records = remote.workers.filter((worker) => worker.agent.labels[CREW_LABELS.task] === taskId);
+      if (folders.length === 0 && records.length === 0) continue;
+      const machines = mergeTaskWorkers(records, folders, remote)
+        .filter(isWorkerWaitingOffline)
+        .map((worker) => worker.hostName ?? "another machine");
+      if (machines.length === 0) continue;
+      runtime[taskId] = { ...runtime[taskId], offline: [...new Set(machines)].sort().join(", ") };
+    }
+  }
+}
+
+export async function collectTaskRuntime(
+  paseo: PaseoApi,
+  tasksRoot: string,
+  remoteHosts: RemoteHosts,
+): Promise<Record<string, RuntimeEntry>> {
+  const remote = await remoteHosts.snapshot(paseo);
+  let runtime: Record<string, RuntimeEntry> = {};
   try {
     const [taskAgents, workerAgents] = await Promise.all([
       listAgents(paseo, { labels: { [CREW_LABELS.role]: CREW_LABELS.taskRole } }),
       listAgents(paseo, { labels: { [CREW_LABELS.role]: CREW_LABELS.taskCrewRole } }),
     ]);
-    return buildTaskRuntime(taskAgents, workerAgents);
+    const remoteAgents = remote.workers
+      .filter((worker) => worker.hostOnline && !worker.agent.archivedAt)
+      .map((worker) => worker.agent);
+    runtime = buildTaskRuntime(taskAgents, [...workerAgents, ...remoteAgents]);
   } catch (error) {
     console.warn("[firstmate] could not read live task agents for runtime state:", error);
-    return {};
   }
+  try {
+    await addOfflineMachines(runtime, tasksRoot, remote);
+  } catch (error) {
+    console.warn("[firstmate] could not check workers on other machines:", error);
+  }
+  return runtime;
 }
 
 async function rootExists(tasksRoot: string): Promise<boolean> {
@@ -482,12 +535,19 @@ interface WorkerFolderRecord {
   modifiedMs: number;
   briefText: string | null;
   reportSummary: CrewReportSummary | null;
+  /** The host `brief.md` records; both null for a worker on this machine. */
+  serverId?: string | null;
+  machine?: string | null;
 }
 
 interface WorkerAgentRecord {
   agent: PaseoAgent;
   report: CrewReportSummary | null;
   initialPrompt: string | null;
+  /** Set for a worker on another machine, absent for one here. */
+  serverId?: string;
+  hostName?: string | null;
+  hostOnline?: boolean;
 }
 
 async function readTextPrefix(path: string, maxBytes: number): Promise<string | null> {
@@ -577,6 +637,7 @@ async function scanTaskWorkerFolders(taskFolder: string): Promise<WorkerFolderRe
         modifiedMs,
         briefText,
         reportSummary,
+        ...parseWorkerHost(briefText),
       });
     } catch {
       // Vanished or inaccessible folder; skip.
@@ -597,15 +658,41 @@ function escapeRegExp(value: string): string {
 
 function workerSortRank(worker: TaskWorker): number {
   if (worker.pendingPermissions > 0) return 0;
-  if (worker.status === "running" || worker.status === "initializing") return 1;
+  if (worker.status === "running" || worker.status === "initializing" || isWorkerWaitingOffline(worker)) return 1;
   if (worker.status === "error") return 2;
   if (worker.agentId !== null && !worker.archived && worker.status !== "closed") return 3;
   return 4;
 }
 
+/** Where a folder's brief says its worker runs, resolved against Paseo's hosts; null for this machine. */
+function folderHost(
+  folder: WorkerFolderRecord,
+  remote: RemoteSnapshot,
+): { serverId: string | null; hostName: string; hostOnline: boolean } | null {
+  const machine = folder.machine?.toLowerCase() ?? null;
+  let serverId = folder.serverId ?? null;
+  if (serverId === null) {
+    if (machine === null || machine === remote.selfLabel?.toLowerCase()) return null;
+    serverId = [...remote.hosts].find(([, host]) => host.label?.toLowerCase() === machine)?.[0] ?? null;
+  }
+  if (serverId !== null && serverId === remote.selfServerId) return null;
+  const host = serverId === null ? undefined : remote.hosts.get(serverId);
+  return {
+    serverId,
+    hostName: host?.label ?? folder.machine ?? serverId!.slice(0, 12),
+    hostOnline: host?.online === true,
+  };
+}
+
+/** A brief without its host header, which every brief for one machine shares. */
+function briefBody(brief: string): string {
+  return brief.replace(/^\uFEFF?\s*---\r?\n[\s\S]*?\r?\n---\r?\n/, "");
+}
+
 export function mergeTaskWorkers(
   agents: readonly WorkerAgentRecord[],
   folders: readonly WorkerFolderRecord[],
+  remote: RemoteSnapshot = EMPTY_REMOTE_SNAPSHOT,
 ): TaskWorker[] {
   const sortedAgents = [...agents].sort((a, b) => {
     const aArchived = a.agent.archivedAt !== null && a.agent.archivedAt !== undefined ? 1 : 0;
@@ -616,6 +703,15 @@ export function mergeTaskWorkers(
 
   const matchedFolder = new Map<string, WorkerFolderRecord>();
   const claimedFolders = new Set<string>();
+
+  const hostsByFolder = new Map(folders.map((folder) => [folder.name, folderHost(folder, remote)]));
+
+  /** A folder recording another machine is only ever a worker on that machine. */
+  function runsWhere(entry: WorkerAgentRecord, folder: WorkerFolderRecord): boolean {
+    const host = hostsByFolder.get(folder.name);
+    if (!host) return true;
+    return entry.serverId !== undefined && (host.serverId === null || host.serverId === entry.serverId);
+  }
 
   function claim(agentId: string, folder: WorkerFolderRecord): void {
     matchedFolder.set(agentId, folder);
@@ -629,6 +725,7 @@ export function mergeTaskWorkers(
     const folder = folders.find(
       (candidate) =>
         !claimedFolders.has(candidate.name) &&
+        runsWhere(entry, candidate) &&
         (candidate.name === explicit || candidate.name.toLowerCase() === explicit.toLowerCase()),
     );
     if (folder !== undefined) claim(entry.agent.id, folder);
@@ -639,9 +736,10 @@ export function mergeTaskWorkers(
     if (matchedFolder.has(entry.agent.id)) continue;
     const title = (entry.agent.title ?? "").trim();
     const titleSlug = workerSlug(title);
-    const cwdBase = entry.agent.cwd ? basename(entry.agent.cwd) : "";
+    // A worker on another machine may report a path with backslashes.
+    const cwdBase = entry.agent.cwd?.split(/[\\/]/).filter(Boolean).pop() ?? "";
     const folder = folders.find((candidate) => {
-      if (claimedFolders.has(candidate.name)) return false;
+      if (claimedFolders.has(candidate.name) || !runsWhere(entry, candidate)) return false;
       if (cwdBase === candidate.name) return true;
       if (title === "") return false;
       if (titleSlug !== "" && titleSlug === workerSlug(candidate.name)) return true;
@@ -658,9 +756,9 @@ export function mergeTaskWorkers(
     if (prompt === "") continue;
     const normalizedPrompt = prompt.replace(/\s+/g, " ");
     const folder = folders.find((candidate) => {
-      if (claimedFolders.has(candidate.name)) return false;
+      if (claimedFolders.has(candidate.name) || !runsWhere(entry, candidate)) return false;
       if (prompt.includes(`workers/${candidate.name}/`)) return true;
-      const brief = (candidate.briefText ?? "").trim().replace(/\s+/g, " ");
+      const brief = briefBody(candidate.briefText ?? "").trim().replace(/\s+/g, " ");
       if (brief.length < 20) return false;
       const probe = brief.slice(0, 80);
       return normalizedPrompt.includes(probe);
@@ -674,6 +772,7 @@ export function mergeTaskWorkers(
   if (
     unmatchedAgents.length === 1 &&
     unclaimedFolders.length === 1 &&
+    runsWhere(unmatchedAgents[0]!, unclaimedFolders[0]!) &&
     (unmatchedAgents[0]!.agent.archivedAt === null || unmatchedAgents[0]!.agent.archivedAt === undefined)
   ) {
     claim(unmatchedAgents[0]!.agent.id, unclaimedFolders[0]!);
@@ -686,27 +785,37 @@ export function mergeTaskWorkers(
     const trimmedTitle = (agent.title ?? "").trim();
     const project = agent.labels[CREW_LABELS.project]?.trim() || null;
     const archived = agent.archivedAt !== null && agent.archivedAt !== undefined;
+    const serverId = entry.serverId ?? null;
+    const offline = serverId !== null && entry.hostOnline !== true;
     return {
       key: folder ? `worker:${folder.name}:${agent.id}` : `agent:${agent.id}`,
       name: folder?.name ?? (labelName || trimmedTitle || agent.id.slice(0, 8)),
       agentId: agent.id,
       title: trimmedTitle || folder?.name || agent.id.slice(0, 8),
       project,
-      status: agent.status,
+      // What an unreachable agent was last doing is not what it is doing now.
+      status: offline ? null : agent.status,
       archived,
       report: entry.report ?? folder?.reportSummary ?? null,
-      pendingPermissions: agent.pendingPermissions.length,
+      pendingPermissions: offline ? 0 : agent.pendingPermissions.length,
       cwd: agent.cwd || null,
       updatedAt: agent.updatedAt || null,
       hasBrief: folder?.hasBrief ?? false,
       briefPath: folder?.briefPath ?? null,
       hasReport: folder?.hasReport ?? false,
       reportPath: folder?.reportPath ?? null,
+      serverId,
+      hostName:
+        serverId === null
+          ? null
+          : (entry.hostName ?? (folder ? hostsByFolder.get(folder.name)?.hostName : undefined) ?? serverId.slice(0, 12)),
+      hostOnline: serverId === null ? null : !offline,
     };
   });
 
   for (const folder of folders) {
     if (claimedFolders.has(folder.name)) continue;
+    const host = hostsByFolder.get(folder.name) ?? null;
     merged.push({
       key: `worker:${folder.name}`,
       name: folder.name,
@@ -723,6 +832,9 @@ export function mergeTaskWorkers(
       briefPath: folder.briefPath,
       hasReport: folder.hasReport,
       reportPath: folder.reportPath,
+      serverId: host?.serverId ?? null,
+      hostName: host?.hostName ?? null,
+      hostOnline: host?.hostOnline ?? null,
     });
   }
 
@@ -737,22 +849,6 @@ export function mergeTaskWorkers(
   return merged;
 }
 
-async function readInitialPrompt(paseo: PaseoApi, agentId: string): Promise<string | null> {
-  try {
-    const page = await paseo.agents
-      .ref(agentId)
-      .timeline.refetch({ direction: "after", limit: 3, projection: "projected" });
-    for (const entry of page.entries) {
-      if (entry.item.type === "user_message" && entry.item.text.trim() !== "") {
-        return entry.item.text;
-      }
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 export async function loadTaskDetail(
   tasksRoot: string,
   id: string,
@@ -760,6 +856,7 @@ export async function loadTaskDetail(
   paseo?: PaseoApi,
   workerReports: ReportCache = new ReportCache(),
   rememberWorker?: (agentId: string) => void,
+  remote: RemoteSnapshot = EMPTY_REMOTE_SNAPSHOT,
 ): Promise<TaskDetail> {
   const result = await runFmTasks(tasksRoot, ["task", "show", id, "--activity", "--runtime", "-"], {
     stdin: JSON.stringify(runtime),
@@ -809,7 +906,8 @@ export async function loadTaskDetail(
       }),
     );
   }
-  const workers = mergeTaskWorkers(workerAgentRecords, workerFolders);
+  const remoteRecords = remote.workers.filter((worker) => worker.agent.labels[CREW_LABELS.task] === task.id);
+  const workers = mergeTaskWorkers([...workerAgentRecords, ...remoteRecords], workerFolders, remote);
 
   let agentArchived = false;
   if (paseo !== undefined && task.agentId !== null) {
@@ -898,8 +996,11 @@ export function registerTasks(
     return resolveTasksRoot(await readConfig());
   }
 
+  const remoteHosts = new RemoteHosts();
+  const collectRuntime = async (paseo: PaseoApi) => collectTaskRuntime(paseo, await tasksRoot(), remoteHosts);
+
   const launchHooks = {
-    collectRuntime: collectTaskRuntime,
+    collectRuntime,
     rootExists,
     markMessageLogged: (agentId: string, messageId: string) => activity.markMessageLogged(agentId, messageId),
   };
@@ -918,7 +1019,7 @@ export function registerTasks(
     renameChannel: renameTaskChannel,
     editChannel: editTaskChannel,
     archiveChannel: archiveTaskChannel,
-    collectRuntime: collectTaskRuntime,
+    collectRuntime,
     launchHooks,
     onMoveTask: options.onMoveTask,
   });
@@ -935,7 +1036,7 @@ export function registerTasks(
     await drainQueue(paseo);
     const root = await tasksRoot();
     if (await isRealDirectory(root)) {
-      await refreshIndexBestEffort(root, await collectTaskRuntime(paseo));
+      await refreshIndexBestEffort(root, await collectRuntime(paseo));
     }
   });
   const offRequestsTurnBefore = server.addHook("agent.turn.before", async (_event, { paseo }) => {
@@ -952,7 +1053,7 @@ export function registerTasks(
     const supported = await daemonSupportsTasks();
     const root = await tasksRoot();
     if (!supported) return loadTasksOverview(root, {}, false);
-    const runtime = (await rootExists(root)) ? await collectTaskRuntime(paseo) : {};
+    const runtime = (await rootExists(root)) ? await collectRuntime(paseo) : {};
     return loadTasksOverview(root, runtime, true);
   });
 
@@ -963,8 +1064,9 @@ export function registerTasks(
 
   server.handle(showTaskRpc, async ({ id }, { paseo }) => {
     remember(paseo);
-    const runtime = await collectTaskRuntime(paseo);
-    return loadTaskDetail(await tasksRoot(), id, runtime, paseo, workerReports, rememberWorker);
+    const runtime = await collectRuntime(paseo);
+    const remote = await remoteHosts.snapshot(paseo);
+    return loadTaskDetail(await tasksRoot(), id, runtime, paseo, workerReports, rememberWorker, remote);
   });
 
   server.handle(readTaskFileRpc, async ({ taskId, path }, { paseo }) => {

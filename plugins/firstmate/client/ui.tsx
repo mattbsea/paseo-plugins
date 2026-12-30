@@ -29,6 +29,7 @@ export function IconButton({
   disabled = false,
   showLabel = false,
   tooltip,
+  accessibilityLabel,
 }: {
   icon: string;
   label: string;
@@ -40,6 +41,8 @@ export function IconButton({
   showLabel?: boolean;
   /** Shown while the pointer is over the button, and read as the accessibility label. */
   tooltip?: string;
+  /** Read in place of the label, without drawing a tip: says which row a repeated button is for. */
+  accessibilityLabel?: string;
 }) {
   const [tipOpen, setTipOpen] = useState(false);
   const colors = theme.colors;
@@ -82,7 +85,7 @@ export function IconButton({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={tooltip ?? label}
+      accessibilityLabel={accessibilityLabel ?? tooltip ?? label}
       accessibilityState={{ disabled }}
       disabled={disabled}
       onPress={onPress}

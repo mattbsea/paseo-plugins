@@ -19,7 +19,8 @@ import { join } from "node:path";
 import type { PluginLifecycleRegistration } from "@getpaseo/plugin/server";
 
 import { WATCH_MESSAGE_ID_PREFIX, type FirstmateConfig } from "../shared/fleet";
-import { resolveHome, updateFirstmateConfig } from "./config";
+import { daemonSupportsTasks } from "./cli";
+import { resolveHome, resolveTasksRoot, updateFirstmateConfig } from "./config";
 import { pluginDir } from "./data-dir";
 import { resolveMate } from "./fleet";
 import { isHomeReady } from "./home";
@@ -67,6 +68,16 @@ export function startWatches(
     },
     async disabled() {
       return (await readConfig()).disabledWatches;
+    },
+    async tasksRoot() {
+      if (!(await daemonSupportsTasks())) return null;
+      try {
+        return resolveTasksRoot(await readConfig());
+      } catch (error) {
+        // A tasks folder set inside the home is refused; the watch still runs, without Tasks.
+        console.warn("[firstmate] watches run without a tasks folder:", error);
+        return null;
+      }
     },
     async deliver(text) {
       return deliverToMate(paseo, await readConfig(), text);

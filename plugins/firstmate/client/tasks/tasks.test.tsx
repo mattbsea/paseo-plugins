@@ -7,6 +7,8 @@ import type { Channel, TaskDetail, TaskListItem, TasksOverview } from "../../sha
 const mockState = vi.hoisted(() => ({
   overview: null as TasksOverview | null,
   detail: null as TaskDetail | null,
+  calls: [] as Array<[string, unknown]>,
+  rpc: (() => ({})) as (name: string, input: unknown) => unknown,
   display: {
     status: "ready",
     revision: 1,
@@ -37,7 +39,10 @@ vi.mock("@getpaseo/plugin/client", () => ({
       listModes: async () => ({ modes: [{ id: "bypassPermissions", label: "Bypass" }] }),
     },
   }),
-  useRpc: () => async () => ({}),
+  useRpc: (definition: { name: string }) => async (input: unknown) => {
+    mockState.calls.push([definition.name, input]);
+    return mockState.rpc(definition.name, input);
+  },
   useSettings: () => mockState.display,
 }));
 
@@ -76,7 +81,7 @@ vi.mock("@tanstack/react-query", () => ({
   useQueryClient: () => ({ invalidateQueries: async () => {}, setQueryData() {} }),
 }));
 
-import { groupTasksList, otherChannelTasks, previewChannelSlug } from "./format";
+import { groupTasksList, nextRunLabel, otherChannelTasks, previewChannelSlug } from "./format";
 import { TasksScreen } from "./screen";
 import { TasksSidebarItem } from "./sidebar";
 
@@ -130,6 +135,8 @@ function collectText(node: unknown): string {
 beforeEach(() => {
   mockState.overview = null;
   mockState.detail = null;
+  mockState.calls = [];
+  mockState.rpc = () => ({});
 });
 
 describe("Tasks pure formatting and grouping", () => {
@@ -232,6 +239,8 @@ describe("TasksSidebarItem", () => {
       needsUser: 3,
       brokenChannels: [],
       brokenTasks: [],
+      suggestions: [],
+      scheduled: [],
     };
     let tree!: ReturnType<typeof create>;
     act(() => {
@@ -257,6 +266,8 @@ describe("TasksSidebarItem", () => {
       needsUser: 0,
       brokenChannels: [],
       brokenTasks: [],
+      suggestions: [],
+      scheduled: [],
     };
     let zeroTree!: ReturnType<typeof create>;
     act(() => {
@@ -318,6 +329,8 @@ describe("TasksScreen", () => {
     needsUser: 1,
     brokenChannels: [],
     brokenTasks: [],
+    suggestions: [],
+    scheduled: [],
   };
 
   it("renders wide split list with Add a task bar, question buttons, and embedded AgentChat for live open task", () => {
@@ -489,5 +502,138 @@ describe("TasksScreen", () => {
     const text = collectText(tree.toJSON());
     expect(text).toContain("Channel notes · Garden");
     expect(text).toContain("Tap timer is on outlet 2.");
+  });
+});
+
+describe("Suggested and Scheduled on the Tasks list", () => {
+  const suggestion = { label: "Update the runner", prompt: "Update web-shop's test runner." };
+  const overview: TasksOverview = {
+    supported: true,
+    initialized: true,
+    tasksRoot: "/tasks",
+    channels: [channel("general", "General"), channel("garden", "Garden")],
+    tasks: [],
+    needsUser: 0,
+    brokenChannels: [],
+    brokenTasks: [],
+    suggestions: [suggestion],
+    scheduled: [
+      {
+        name: "backups",
+        title: "Check the backups ran",
+        channel: "general",
+        schedule: "0 9 * * 1",
+        enabled: true,
+        nextRunAt: "2027-01-04T09:00:00Z",
+        lastRunAt: null,
+        invalid: null,
+        problem: null,
+        openTaskId: null,
+        openTaskState: null,
+      },
+      {
+        name: "water",
+        title: "Water check",
+        channel: "garden",
+        schedule: "@daily",
+        enabled: false,
+        nextRunAt: "2027-01-01T00:00:00Z",
+        lastRunAt: null,
+        invalid: null,
+        problem: "no channel garden",
+        openTaskId: "t-open",
+        openTaskState: "working",
+      },
+    ],
+  };
+
+  function render() {
+    let tree!: ReturnType<typeof create>;
+    act(() => {
+      tree = create(
+        createElement(TasksScreen, {
+          theme: THEME,
+          layout: { compact: false },
+          params: {},
+          openScreen: () => {},
+        } as never),
+      );
+    });
+    return tree;
+  }
+
+  const press = async (tree: ReturnType<typeof create>, label: string) => {
+    const [button] = tree.root.findAll(
+      (node) => String(node.type) === "Pressable" && node.props.accessibilityLabel === label,
+    );
+    expect(button, label).toBeDefined();
+    act(() => {
+      button!.props.onPress();
+    });
+    // Not an async `act`: it waits on every tree the earlier tests left mounted.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    act(() => {});
+  };
+
+  const names = () => mockState.calls.map(([name]) => name);
+
+  it("shows both sections with each watch's switch, channel, failure and open task", () => {
+    mockState.overview = overview;
+    const text = collectText(render().toJSON());
+    expect(text).toContain("Suggested1");
+    expect(text).toContain("Update the runner");
+    expect(text).toContain("Scheduled2");
+    expect(text).toMatch(/On · Next run .* in General/);
+    expect(text).toContain("Off · In Garden");
+    expect(text).toContain("Last run failed: no channel garden");
+    expect(text).toContain("Task open · Working");
+  });
+
+  it("starts a task in General from a suggestion, then dismisses it", async () => {
+    mockState.overview = overview;
+    mockState.rpc = (name) =>
+      name === "firstmate.tasks.create"
+        ? { task: task("t-new", "general", suggestion.label) }
+        : { suggestions: [] };
+    await press(render(), `Start a task: ${suggestion.label}`);
+    expect(mockState.calls[0]).toEqual([
+      "firstmate.tasks.create",
+      { channel: "general", title: suggestion.label, brief: suggestion.prompt, later: false, from: "suggestion" },
+    ]);
+    expect(mockState.calls[1]).toEqual(["firstmate.suggestion.remove", suggestion]);
+  });
+
+  it("keeps the suggestion when the task cannot be made", async () => {
+    mockState.overview = overview;
+    mockState.rpc = () => {
+      throw new Error("channel general is archived");
+    };
+    await press(render(), `Start a task: ${suggestion.label}`);
+    expect(names()).toEqual(["firstmate.tasks.create"]);
+  });
+
+  it("dismisses without creating a task", async () => {
+    mockState.overview = overview;
+    mockState.rpc = () => ({ suggestions: [] });
+    await press(render(), `Dismiss suggestion: ${suggestion.label}`);
+    expect(mockState.calls).toEqual([["firstmate.suggestion.remove", suggestion]]);
+  });
+
+  it("switches a watch off through the board's own RPC, at once", async () => {
+    mockState.overview = overview;
+    const tree = render();
+    await press(tree, "Check the backups ran is on; switch it off");
+    expect(mockState.calls).toEqual([["firstmate.watch.toggle", { name: "backups", enabled: false }]]);
+    expect(collectText(tree.toJSON())).toContain("Off · In General");
+  });
+
+  it("says when a coming run is, in the reader's words", () => {
+    const now = new Date(2026, 11, 30, 8, 0).getTime();
+    const label = (...parts: [number, number, number, number, number]) => nextRunLabel(new Date(...parts).toISOString(), now);
+    expect(label(2026, 11, 30, 9, 0)).toBe("today 09:00");
+    expect(label(2026, 11, 31, 9, 5)).toBe("tomorrow 09:05");
+    expect(label(2027, 0, 4, 9, 0)).toBe("Monday 09:00");
+    expect(label(2027, 0, 12, 9, 0)).toBe("12 Jan 2027 09:00");
+    expect(nextRunLabel("not a date", now)).toBe("");
   });
 });

@@ -15,7 +15,7 @@ import { lstat, readFile, readdir, realpath, rename, rm, stat, writeFile } from 
 import { isAbsolute, join, relative } from "node:path";
 
 import { CREW_LABELS, type FirstmateConfig } from "../../shared/fleet";
-import type { Channel, TaskListItem } from "../../shared/tasks";
+import { CHANNEL_SLUG_RE, type Channel, type TaskListItem } from "../../shared/tasks";
 import { fetchLiveAgent, resolveMate } from "../fleet";
 import type { PaseoApi } from "../host-types";
 import { isMidTurn } from "../mate";
@@ -25,7 +25,15 @@ import { TEMPLATES, message } from "../templates";
 import { quoted } from "../watches";
 import { FmTasksError, runFmTasks } from "./command";
 import { isRealDirectory, refreshTasksIndex } from "./index-file";
-import { createTaskAndLaunch, type LaunchHooks } from "./launch";
+import { createTaskAndLaunch, deriveTaskTitle, type LaunchHooks } from "./launch";
+import {
+  datedTaskTitle,
+  ensureRecurringDir,
+  findOpenRecurringTask,
+  readRecurringState,
+  validateWatchName,
+  writeRecurringState,
+} from "./recurring";
 
 export const TASKS_REQUESTS_DIR = ".requests";
 export const TASKS_REQUEST_MESSAGE_ID_PREFIX = "firstmate-tasks-request-";
@@ -35,7 +43,7 @@ const MAX_QUEUED_PER_AGENT = 20;
 const SWEEP_INTERVAL_MS = 1000;
 const AFTER_TURN_DELAYS_MS: readonly number[] = [250, 1000, 5000, 15000];
 
-export const CHANNEL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+export { CHANNEL_SLUG_RE };
 const TASK_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*-[a-z0-9]{4}$/;
 const REPO_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const REPO_MODES = new Set(["direct-PR", "local-only", "reviewed-PR"]);
@@ -236,6 +244,9 @@ function summarizeResult(action: string, result: Record<string, unknown>): strin
       return "Done.";
     }
     case "create-task": {
+      if (result.skipped === true) {
+        return `No new task: \`${String(result.taskId)}\` from this watch is still open.`;
+      }
       const task = result.task as { id?: unknown; channel?: unknown; lifecycle?: unknown } | undefined;
       if (task && typeof task.id === "string") {
         const ch = typeof task.channel === "string" ? ` in #${task.channel}` : "";
@@ -576,6 +587,60 @@ export class TaskRequestsProcessor {
     }
   }
 
+  /**
+   * One run of a recurring task watch: no new task while the last from that watch is open. Requests
+   * are processed one at a time, so two runs cannot both find nothing open. What happened is kept in
+   * `.recurring/<watch>.json`, a failure too, since the watch itself only sees that it filed the request.
+   */
+  private async createRecurringTask(
+    tasksRoot: string,
+    action: string,
+    channel: string,
+    watchName: string,
+    create: (watch: string) => Promise<TaskListItem>,
+  ): Promise<Record<string, unknown>> {
+    const previous = await readRecurringState(tasksRoot, watchName);
+    const now = new Date().toISOString();
+    try {
+      await ensureRecurringDir(tasksRoot);
+      const open = await findOpenRecurringTask(tasksRoot, watchName, previous);
+      if (open !== null) {
+        const recorded = previous?.lastTaskId === open.id;
+        await writeRecurringState(tasksRoot, {
+          watch: watchName,
+          lastTaskId: open.id,
+          channel: open.channel,
+          createdAt: recorded ? previous.createdAt : open.createdAt,
+          lastSkippedAt: now,
+          lastError: null,
+        });
+        return { ok: true, action, skipped: true, reason: "open-task-exists", taskId: open.id };
+      }
+      const task = await create(watchName);
+      await writeRecurringState(tasksRoot, {
+        watch: watchName,
+        lastTaskId: task.id,
+        channel: task.channel,
+        createdAt: task.createdAt,
+        lastSkippedAt: null,
+        lastError: null,
+      });
+      return { ok: true, action, task };
+    } catch (error) {
+      await writeRecurringState(tasksRoot, {
+        watch: watchName,
+        lastTaskId: previous?.lastTaskId ?? null,
+        channel,
+        createdAt: previous?.createdAt ?? null,
+        lastSkippedAt: previous?.lastSkippedAt ?? null,
+        lastError: formatError(error),
+      }).catch((writeError: unknown) => {
+        console.warn(`[firstmate] could not record the failure of recurring watch ${watchName}:`, writeError);
+      });
+      throw error;
+    }
+  }
+
   private async executeAction(
     paseo: PaseoApi,
     tasksRoot: string,
@@ -645,23 +710,24 @@ export class TaskRequestsProcessor {
           if (from !== "first-mate" && from !== "recurring") {
             throw new Error('from must be "first-mate" or "recurring".');
           }
-          const task = await createTaskAndLaunch(
-            paseo,
-            this.deps.readConfig,
-            tasksRoot,
-            {
-              channel,
-              title: payload.title,
-              brief: payload.brief,
-              later: payload.later ?? false,
-              from,
-            },
-            {
-              ...this.deps.launchHooks,
-              collectRuntime: this.deps.collectRuntime,
-            },
+          const input = {
+            channel,
+            title: payload.title,
+            brief: payload.brief,
+            later: payload.later ?? false,
+            from,
+          } as const;
+          const hooks = { ...this.deps.launchHooks, collectRuntime: this.deps.collectRuntime };
+          const create = (extra: { title?: string; watch?: string } = {}) =>
+            createTaskAndLaunch(paseo, this.deps.readConfig, tasksRoot, { ...input, ...extra }, hooks);
+          if (from !== "recurring") return { ok: true, action, task: await create() };
+
+          const title = datedTaskTitle(deriveTaskTitle(input.brief, input.title), new Date());
+          if (payload.watch === undefined) return { ok: true, action, task: await create({ title }) };
+          // Awaited, so that a failure is answered by the catch below.
+          return await this.createRecurringTask(tasksRoot, action, channel, validateWatchName(payload.watch), (watch) =>
+            create({ title, watch }),
           );
-          return { ok: true, action, task };
         }
         case "move-task": {
           const id = validateTaskId(payload.id, "id");

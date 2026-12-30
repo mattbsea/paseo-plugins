@@ -11,6 +11,15 @@ read before you move.
 
 ### Added
 
+- **Suggestions, recurring tasks and Scheduled on the Tasks list** (Paseo 0.22+):
+  - **Suggested** shows the board's suggestions with **Start** (a task in the viewed channel, else General,
+    then the suggestion is taken off) and **Dismiss**.
+  - **Recurring tasks** are watches that file a `create-task` request with `"from": "recurring"` and their
+    `"watch"` name. No new task is made while the last from that watch is open; what each watch last filed
+    is in `<tasksRoot>/.recurring/`, and `fm-tasks task create --watch` also keeps the name in the task's
+    history. Recurring titles are dated. Watch scripts now get `FIRSTMATE_TASKS` and
+    `FIRSTMATE_TASKS_REQUESTS`.
+  - **Scheduled** lists those watches with their next run, open task, last failure and on/off switch.
 - **Repository clones, `repo-files/` and local-only safety behind a setting** (*Use repository clones in `repos/`*, off by default). While off, nothing about today's behaviour changes. While on, the plugin creates `repos/`, `repo-files/` and `backups/`, appends the repository-clones instructions to `AGENTS.md`, copies `repo-files/<name>/` into new trusted worktrees via `worktree.create.after`, and exposes `firstmate.repos.*` RPCs backed by `bin/fm-tasks` (locked fetch, locked local-only fast-forward landing to the approved commit with a backup bundle, leftovers inspection, and safe worktree checks/removal).
 - **First mate Tasks integration** (Paseo 0.22+):
   - **`.index.md` writer (`server/tasks/index-file.ts`):** atomically writes `<tasksRoot>/.index.md` whenever `tasksRoot` exists (never creating it when uninitialized), highlighting **Needs you** and **To review** first, then active channels and every task.

@@ -259,6 +259,18 @@ and respects the **Tasks working at once** queue limit (FIFO automatic drain, sk
 The Files view also adds a **Home / Tasks** toggle while keeping `fm-tasks`-owned record files and `.requests/` read-only.
 When Tasks is supported on Paseo 0.22+, the first mate's rendered charter gains a **Tasks** section (`templates/parts/tasks.md`): it reads `.index.md` (written atomically by the plugin whenever Tasks is initialized), offers once before creating a task without dispatching anything until you say yes, writes only channel `notes.md` (shown read-only on the task page) and `.requests/*.json` (reversible actions only; `done`, `cancel`, and `delete` stay button-only), includes **Needs you** and **To review** tasks in Bearings **Captain's Call**, and never prompts or archives task agents or their workers.
 
+**Suggested** and **Scheduled** follow the channels on the list. **Suggested** holds the same suggestions
+as the board: **Start** makes a task from one in the channel you are viewing (General when viewing all),
+under its label, and takes it off both lists; **Dismiss** takes it off as the board's trash button does.
+
+**Scheduled** lists recurring tasks: watches whose script says which channel its tasks go to
+(`# task-channel:` or `# task-title:` near the top). When one is due, its script asks the plugin for a
+task, which costs no model time until the task itself runs; while the last task from that watch is still
+open, no second one is made. Each row shows whether the watch is on, when it next runs, its open task,
+and why its last run failed, with the same on/off switch as the board's Watches card. Ask the first mate
+for one, or write it yourself: `watches/README.md` has an example (a home set up before this version keeps
+its older README; the first mate's charter carries the same example).
+
 **Repository clones in `repos/`** are wired behind an opt-in setting (*Use repository clones in
 `repos/`*, off by default), so nothing about today's behaviour changes until you turn it on. When on,
 the plugin uses `data/projects.md` and clones under `repos/`, copies untracked files from

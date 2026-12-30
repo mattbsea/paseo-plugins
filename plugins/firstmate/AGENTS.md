@@ -36,8 +36,8 @@ compile time. This file covers only what is specific to `firstmate`.
 | `bin/fm-tasks`, `bin/fm_tasks/` | The Tasks command, in Python: records, moves, clones and the git safety rules; called by `server/tasks/`. See *Tasks records have one writer*. |
 | `shared/tasks.ts`, `server/tasks/` | Tasks RPC contracts, `fm-tasks` runners, ancestor instruction checks, model/Cheapskate lookup, `task-charter.md` open hook, shared-project desks, launch/queue/retry/delete/model-change, activity logging, `.index.md` writer, `.requests/` processor, read-only channel `notes.md`, file preview (gated on Paseo 0.22+), repository RPCs (`firstmate.repos.*`), and `worktree.create.after` `repo-files/` copy (behind `useRepoClones`). |
 | `client/tasks/` | The Tasks sidebar item (with `Needs you + To review` badge), channel list with **Add a task…**, channel modals, and task page (question action buttons, Start/Try again/Delete/Change model/Open in Paseo, read-only channel notes, embedded `<AgentChat>` for live tasks). |
-| `server/watch-files.ts`       | `watches/`: which files are watches, their `schedule:` line, seeding the built-ins.        |
-| `server/watch-schedule.ts`    | A crontab line → `Schedule`, and whether a local minute matches it. Pure.                  |
+| `server/watch-files.ts`       | `watches/`: which files are watches, their `schedule:` and recurring-task lines, seeding the built-ins. |
+| `server/watch-schedule.ts`    | A crontab line → `Schedule`, whether a local minute matches it, and the next run. Pure.    |
 | `server/watch-run.ts`         | One script run: its own process group, a timeout, stdout capped, stderr's tail.           |
 | `server/send.ts`              | Sending to an agent without interrupting its turn where the provider allows (`"steer"`).   |
 | `shared/attachments.ts`       | What the captain can attach: the message's shape, image-or-file by Paseo's rules, the size cap. |
@@ -835,6 +835,14 @@ Server code (`server/tasks/`) runs the command for channel, task and repository 
 - **Retry & Paseo `CreationService` claims.** Paseo `0.22.4` permanently claims every attempted `agentId` even when provider `session.open` fails (`agent_id_conflict`). `launchStartingTaskUnlocked` adopts an existing live agent when found (crash recovery), and otherwise mints a fresh UUID so `fm-tasks task record-agent` moves the unclaimed id to `pastAgentIds`.
 - **Archived `<AgentChat>` guard.** `TaskPage` omits `<AgentChat>` on `done`, `cancelled`, `queued`, `moving`, failed `starting`, and archived/gone tasks: Paseo `0.22.4`'s shared footer renders `ArchivedAgentCallout` (enabled **Unarchive**) before checking `embed` `composer`.
 - **First mate integration (`.index.md`, `.requests/`, `notes.md`, charter block).** `server/tasks/index-file.ts` atomically writes `<tasksRoot>/.index.md` (grouping **Needs you** and **To review** first) only when `tasksRoot` already exists. `server/tasks/requests.ts` watches/sweeps `<tasksRoot>/.requests/*.json` idempotently (`.result.json` written atomically), accepts only `create-channel`, `rename-channel`, `archive-channel`, `create-task`, `move-task` (stubbed until step 9 via optional `onMoveTask`), and `add-repo` (forwarded to the first mate with single-line quoted fields), explicitly refuses `done`/`cancel`/`delete`/unknown, and notifies `requesterAgentId` only when it is the configured live first mate or a live `firstmate.role=task` agent owned by a non-closed task record (waiting while mid-turn). Channel `notes.md` is exposed read-only on `TaskDetail`/`TaskPage` and untouched by channel rename/edit/archive. The first mate's Tasks instructions live in `templates/parts/tasks.md` and are appended by `renderCharter` only on Paseo `>= 0.22` (keeping `templates/data/charter.md` untouched).
+- **Recurring tasks.** A recurring watch is an ordinary watch with `# task-channel:`, `# task-title:` or
+  `# recurring-task:` in its header; the script itself writes the `create-task` request. The no-duplicate
+  guard is in `.requests/` processing (`server/tasks/recurring.ts`): `.recurring/<watch>.json` is a
+  shortcut, and the `watch` that `fm-tasks task create --watch` writes into the `created` activity event is
+  what survives a lost record or a daemon stopped mid-launch. Requests are processed one at a time, which
+  is what keeps two runs from both finding nothing open. A request with no `watch` is not guarded. Request
+  and result files are never pruned. The recipe in `templates/parts/tasks.md` is run by `step10.test.ts`;
+  change it and `templates/watches/README.md` together.
 - **Paseo 0.22+ gate.** `server/cli.ts` (`daemonSupportsTasks`) checks `paseo --version` for `>= 0.22`, and `index.client.tsx` registers Tasks only when `hostHasAgentChat` is true. `TasksSidebarItem` stays hidden until the daemon confirms support.
 - **Repository clones are behind `config.useRepoClones` (default `false`).** While off, `prepareHome`
   writes the unchanged charter and skips creating `repos/`, `repo-files/` and `backups/`, the

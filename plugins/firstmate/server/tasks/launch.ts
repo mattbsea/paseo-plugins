@@ -26,6 +26,7 @@ import { TEMPLATES, readTemplate } from "../templates";
 import { assertNoAncestorInstructionFiles } from "./ancestors";
 import { TASK_FALLBACK_SYSTEM_PROMPT, seedTaskCharter } from "./charter";
 import { FmTasksError, runFmTasks } from "./command";
+import { isRealDirectory, refreshTasksIndex } from "./index-file";
 import {
   claudeTaskProviderOptions,
   parseProviderModel,
@@ -333,6 +334,18 @@ async function withTaskLock<T>(tasksRoot: string, fn: () => Promise<T>): Promise
   return serialized(`tasks-op:${tasksRoot}`, fn);
 }
 
+async function refreshIndexBestEffort(
+  paseo: PaseoApi,
+  tasksRoot: string,
+  collectRuntime: (paseo: PaseoApi) => Promise<Record<string, unknown>>,
+): Promise<void> {
+  try {
+    await refreshTasksIndex(tasksRoot, await collectRuntime(paseo));
+  } catch (error) {
+    console.warn("[firstmate] could not refresh .index.md:", error);
+  }
+}
+
 async function launchStartingTaskUnlocked(
   paseo: PaseoApi,
   readConfig: () => Promise<FirstmateConfig>,
@@ -451,12 +464,16 @@ export async function createTaskAndLaunch(
   const title = deriveTaskTitle(brief, input.title);
   const collectRuntime = hooks.collectRuntime ?? (async () => ({}));
 
-  return withTaskLock(tasksRoot, async () => {
+  const task = await withTaskLock(tasksRoot, async () => {
     const config = await readConfig();
     const desksRoot = resolveDesksRoot(config);
     await assertNoAncestorInstructionFiles([tasksRoot, desksRoot, paseoHome()], hooks.userHome);
 
-    if (!hooks.rootExists || !(await hooks.rootExists(tasksRoot))) {
+    if (
+      !hooks.rootExists ||
+      !(await hooks.rootExists(tasksRoot)) ||
+      !(await isRealDirectory(join(tasksRoot, "general")))
+    ) {
       await runFmTasks(tasksRoot, ["init"]);
     }
 
@@ -511,6 +528,8 @@ export async function createTaskAndLaunch(
 
     return launchStartingTaskUnlocked(paseo, readConfig, tasksRoot, created.id, hooks);
   });
+  await refreshIndexBestEffort(paseo, tasksRoot, collectRuntime);
+  return task;
 }
 
 export async function startQueuedTask(
@@ -521,7 +540,7 @@ export async function startQueuedTask(
   hooks: LaunchHooks = {},
 ): Promise<TaskListItem> {
   const collectRuntime = hooks.collectRuntime ?? (async () => ({}));
-  return withTaskLock(tasksRoot, async () => {
+  const task = await withTaskLock(tasksRoot, async () => {
     const config = await readConfig();
     const desksRoot = resolveDesksRoot(config);
     await assertNoAncestorInstructionFiles([tasksRoot, desksRoot, paseoHome()], hooks.userHome);
@@ -537,6 +556,8 @@ export async function startQueuedTask(
     ], { stdin: JSON.stringify(runtime) });
     return launchStartingTaskUnlocked(paseo, readConfig, tasksRoot, id, hooks);
   });
+  await refreshIndexBestEffort(paseo, tasksRoot, collectRuntime);
+  return task;
 }
 
 export async function retryFailedTask(
@@ -547,7 +568,7 @@ export async function retryFailedTask(
   hooks: LaunchHooks = {},
 ): Promise<TaskListItem> {
   const collectRuntime = hooks.collectRuntime ?? (async () => ({}));
-  return withTaskLock(tasksRoot, async () => {
+  const task = await withTaskLock(tasksRoot, async () => {
     const config = await readConfig();
     const desksRoot = resolveDesksRoot(config);
     await assertNoAncestorInstructionFiles([tasksRoot, desksRoot, paseoHome()], hooks.userHome);
@@ -573,6 +594,8 @@ export async function retryFailedTask(
     }
     return launchStartingTaskUnlocked(paseo, readConfig, tasksRoot, id, hooks);
   });
+  await refreshIndexBestEffort(paseo, tasksRoot, collectRuntime);
+  return task;
 }
 
 export async function deleteFailedTask(
@@ -624,6 +647,7 @@ export async function deleteFailedTask(
   void drainTaskQueue(paseo, readConfig, tasksRoot, hooks).catch((error: unknown) => {
     console.warn("[firstmate] queue drain after delete failed:", error);
   });
+  await refreshIndexBestEffort(paseo, tasksRoot, hooks.collectRuntime ?? (async () => ({})));
   return deleted;
 }
 
@@ -642,7 +666,7 @@ export async function changeTaskAgentModel(
     throw new Error('Tasks cannot run directly on Cheapskate; choose a real model.');
   }
 
-  return withTaskLock(tasksRoot, async () => {
+  const task = await withTaskLock(tasksRoot, async () => {
     const config = await readConfig();
     const { task } = await readTaskView(tasksRoot, id, await collectRuntime(paseo));
     if (task.lifecycle === "done" || task.lifecycle === "cancelled" || task.lifecycle === "moving") {
@@ -725,6 +749,8 @@ export async function changeTaskAgentModel(
 
     return (await readTaskView(tasksRoot, id, await collectRuntime(paseo))).task;
   });
+  await refreshIndexBestEffort(paseo, tasksRoot, collectRuntime);
+  return task;
 }
 
 export async function sendTaskAgentPrompt(
@@ -760,7 +786,9 @@ export async function sendTaskAgentPrompt(
     "--data",
     "-",
   ], { stdin: JSON.stringify({ text, messageId }) });
-  return (await readTaskView(tasksRoot, id, await collectRuntime(paseo))).task;
+  const updated = (await readTaskView(tasksRoot, id, await collectRuntime(paseo))).task;
+  await refreshIndexBestEffort(paseo, tasksRoot, collectRuntime);
+  return updated;
 }
 
 /**
@@ -777,7 +805,7 @@ export async function drainTaskQueue(
   if (hooks.rootExists && !(await hooks.rootExists(tasksRoot))) return [];
   const collectRuntime = hooks.collectRuntime ?? (async () => ({}));
 
-  return withTaskLock(tasksRoot, async () => {
+  const started = await withTaskLock(tasksRoot, async () => {
     if (hooks.rootExists && !(await hooks.rootExists(tasksRoot))) return [];
     let channelResult: Record<string, unknown>;
     let taskResult: Record<string, unknown>;
@@ -833,4 +861,8 @@ export async function drainTaskQueue(
     }
     return started;
   });
+  if (started.length > 0) {
+    await refreshIndexBestEffort(paseo, tasksRoot, collectRuntime);
+  }
+  return started;
 }

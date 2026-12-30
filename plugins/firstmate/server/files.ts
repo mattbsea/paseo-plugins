@@ -305,7 +305,7 @@ export async function findFiles(
 }
 
 const TASKS_READONLY_NAMES = new Set(["channel.md", "task.json", "log.md", "activity.jsonl", "brief.md", ".index.md"]);
-const TASKS_READONLY_TOP_DIRS = new Set([".moves", ".trash"]);
+const TASKS_READONLY_TOP_DIRS = new Set([".moves", ".trash", ".requests"]);
 
 /** Refuses direct edits to records owned by `fm-tasks` so it stays their single writer. */
 export function assertEditableTasksPath(path: string): void {

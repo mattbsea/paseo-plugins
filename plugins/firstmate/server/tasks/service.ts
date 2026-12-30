@@ -48,6 +48,7 @@ import type { PaseoAgent, PaseoApi } from "../host-types";
 import { TaskActivityTracker, registerTaskActivityHooks } from "./activity";
 import { registerTaskOpenHook } from "./charter";
 import { FmTasksError, runFmTasks } from "./command";
+import { isRealDirectory, refreshTasksIndex, writeTasksIndex } from "./index-file";
 import {
   changeTaskAgentModel,
   createTaskAndLaunch,
@@ -57,6 +58,7 @@ import {
   sendTaskAgentPrompt,
   startQueuedTask,
 } from "./launch";
+import { CHANNEL_SLUG_RE, TaskRequestsProcessor, type MoveTaskHook } from "./requests";
 
 const MAX_TASK_FILES = 200;
 const MAX_WORKER_DOC_SCAN_BYTES = 65_536;
@@ -141,10 +143,20 @@ function parseChannelOutput(result: Record<string, unknown>): Channel {
   return ChannelSchema.parse(fields);
 }
 
+async function refreshIndexBestEffort(tasksRoot: string, runtime: Record<string, RuntimeEntry> = {}): Promise<void> {
+  try {
+    await refreshTasksIndex(tasksRoot, runtime);
+  } catch (error) {
+    console.warn("[firstmate] could not refresh .index.md:", error);
+  }
+}
+
 export async function initTasksStore(tasksRoot: string): Promise<{ tasksRoot: string; createdGeneral: boolean }> {
   const result = await runFmTasks(tasksRoot, ["init"]);
+  const root = typeof result.root === "string" ? result.root : tasksRoot;
+  await refreshIndexBestEffort(root);
   return {
-    tasksRoot: typeof result.root === "string" ? result.root : tasksRoot,
+    tasksRoot: root,
     createdGeneral: result.createdGeneral === true,
   };
 }
@@ -180,20 +192,21 @@ export async function loadTasksOverview(
   }
   const runtimeJson = JSON.stringify(runtime);
   try {
-    const [channelResult, taskResult] = await Promise.all([
-      runFmTasks(tasksRoot, ["channel", "list"]),
-      runFmTasks(tasksRoot, ["task", "list", "--runtime", "-"], { stdin: runtimeJson }),
-    ]);
-    return {
+    const raw = await runFmTasks(tasksRoot, ["overview", "--runtime", "-"], { stdin: runtimeJson });
+    const overview: TasksOverview = {
       supported: true,
       initialized: true,
       tasksRoot,
-      channels: ChannelSchema.array().parse(channelResult.channels ?? []),
-      tasks: TaskListItemSchema.array().parse(taskResult.tasks ?? []),
-      needsUser: typeof taskResult.needsUser === "number" ? taskResult.needsUser : 0,
-      brokenChannels: BrokenChannelSchema.array().parse(channelResult.broken ?? []),
-      brokenTasks: BrokenTaskSchema.array().parse(taskResult.broken ?? []),
+      channels: ChannelSchema.array().parse(raw.channels ?? []),
+      tasks: TaskListItemSchema.array().parse(raw.tasks ?? []),
+      needsUser: typeof raw.needsUser === "number" ? raw.needsUser : 0,
+      brokenChannels: BrokenChannelSchema.array().parse(raw.brokenChannels ?? []),
+      brokenTasks: BrokenTaskSchema.array().parse(raw.brokenTasks ?? []),
     };
+    await writeTasksIndex(tasksRoot, overview).catch((error: unknown) => {
+      console.warn("[firstmate] could not write .index.md:", error);
+    });
+    return overview;
   } catch (error) {
     if (error instanceof FmTasksError && (error.code === "not-found" || error.code === "not_found") && !(await rootExists(tasksRoot))) {
       return {
@@ -215,8 +228,8 @@ export async function createTaskChannel(
   tasksRoot: string,
   input: { name: string; icon: string; purpose: string },
 ): Promise<Channel> {
-  if (!(await rootExists(tasksRoot))) {
-    await initTasksStore(tasksRoot);
+  if (!(await rootExists(tasksRoot)) || !(await isRealDirectory(join(tasksRoot, "general")))) {
+    await runFmTasks(tasksRoot, ["init"]);
   }
   const result = await runFmTasks(tasksRoot, [
     "channel",
@@ -227,12 +240,16 @@ export async function createTaskChannel(
     "--purpose",
     input.purpose,
   ]);
-  return parseChannelOutput(result);
+  const channel = parseChannelOutput(result);
+  await refreshIndexBestEffort(tasksRoot);
+  return channel;
 }
 
 export async function renameTaskChannel(tasksRoot: string, input: { slug: string; name: string }): Promise<Channel> {
   const result = await runFmTasks(tasksRoot, ["channel", "rename", input.slug, input.name]);
-  return parseChannelOutput(result);
+  const channel = parseChannelOutput(result);
+  await refreshIndexBestEffort(tasksRoot);
+  return channel;
 }
 
 export async function editTaskChannel(
@@ -243,7 +260,9 @@ export async function editTaskChannel(
   if (input.icon !== undefined) args.push("--icon", input.icon);
   if (input.purpose !== undefined) args.push("--purpose", input.purpose);
   const result = await runFmTasks(tasksRoot, args);
-  return parseChannelOutput(result);
+  const channel = parseChannelOutput(result);
+  await refreshIndexBestEffort(tasksRoot);
+  return channel;
 }
 
 export async function archiveTaskChannel(
@@ -251,7 +270,9 @@ export async function archiveTaskChannel(
   input: { slug: string; archived: boolean },
 ): Promise<Channel> {
   const result = await runFmTasks(tasksRoot, ["channel", input.archived ? "archive" : "unarchive", input.slug]);
-  return parseChannelOutput(result);
+  const channel = parseChannelOutput(result);
+  await refreshIndexBestEffort(tasksRoot);
+  return channel;
 }
 
 function normalizeStepStatus(raw: unknown, completed: unknown): TaskStepStatus {
@@ -714,6 +735,24 @@ async function readInitialPrompt(paseo: PaseoApi, agentId: string): Promise<stri
   }
 }
 
+/**
+ * Reads `<tasksRoot>/<channelSlug>/notes.md` read-only, refusing symlinks and
+ * path traversal. Returns `null` when missing, binary, too large, or empty.
+ */
+export async function readChannelNotes(tasksRoot: string, channelSlug: string): Promise<string | null> {
+  if (!CHANNEL_SLUG_RE.test(channelSlug)) return null;
+  try {
+    const { absolute } = await resolveInHome(tasksRoot, `${channelSlug}/notes.md`);
+    const linkInfo = await lstat(absolute);
+    if (linkInfo.isSymbolicLink() || !linkInfo.isFile()) return null;
+    const file = await readTextFile(tasksRoot, `${channelSlug}/notes.md`);
+    if (file.binary || file.tooLarge || file.content === null) return null;
+    return file.content.trim() === "" ? null : file.content;
+  } catch {
+    return null;
+  }
+}
+
 export async function loadTaskDetail(
   tasksRoot: string,
   id: string,
@@ -741,7 +780,8 @@ export async function loadTaskDetail(
   } catch {
     brief = null;
   }
-  const [files, workerFolders] = await Promise.all([
+  const [channelNotes, files, workerFolders] = await Promise.all([
+    readChannelNotes(tasksRoot, task.channel),
     listTaskFiles(taskFolder),
     scanTaskWorkerFolders(taskFolder),
   ]);
@@ -782,7 +822,7 @@ export async function loadTaskDetail(
     }
   }
 
-  return { task, brief, steps, updates, files, workers, agentArchived };
+  return { task, brief, channelNotes, steps, updates, files, workers, agentArchived };
 }
 
 export async function readTaskProducedFile(tasksRoot: string, taskId: string, path: string) {
@@ -830,12 +870,14 @@ export async function readTaskProducedFile(tasksRoot: string, taskId: string, pa
 
 export interface TasksRegistration {
   drainQueue: (paseo: PaseoApi) => Promise<void>;
+  remember: (paseo: PaseoApi) => void;
   stop: () => void;
 }
 
 export function registerTasks(
   server: PluginServerContext,
   readConfig: () => Promise<FirstmateConfig>,
+  options: { onMoveTask?: MoveTaskHook | undefined } = {},
 ): TasksRegistration {
   const activity = new TaskActivityTracker();
   // Dedicated ReportCache for task-crew workers so loadFleet's retain() never evicts them.
@@ -868,12 +910,45 @@ export function registerTasks(
     await drainTaskQueue(paseo, readConfig, root, launchHooks);
   }
 
+  const requests = new TaskRequestsProcessor({
+    isSupported: daemonSupportsTasks,
+    readConfig,
+    tasksRoot,
+    createChannel: createTaskChannel,
+    renameChannel: renameTaskChannel,
+    editChannel: editTaskChannel,
+    archiveChannel: archiveTaskChannel,
+    collectRuntime: collectTaskRuntime,
+    launchHooks,
+    onMoveTask: options.onMoveTask,
+  });
+
+  const remember = (paseo: PaseoApi) => {
+    requests.remember(paseo);
+  };
+
   const offOpen = registerTaskOpenHook(server, readConfig, (agentId, labels) => {
     activity.rememberAgent(agentId, labels);
   });
-  const offActivity = registerTaskActivityHooks(server, readConfig, activity, drainQueue);
+  const offActivity = registerTaskActivityHooks(server, readConfig, activity, async (paseo) => {
+    remember(paseo);
+    await drainQueue(paseo);
+    const root = await tasksRoot();
+    if (await isRealDirectory(root)) {
+      await refreshIndexBestEffort(root, await collectTaskRuntime(paseo));
+    }
+  });
+  const offRequestsTurnBefore = server.addHook("agent.turn.before", async (_event, { paseo }) => {
+    remember(paseo);
+  });
+  const offRequestsTurnAfter = server.addHook("agent.turn.after", async (_event, { paseo }) => {
+    remember(paseo);
+    requests.flushAfterTurn();
+  });
+  const stopRequests = requests.start();
 
   server.handle(loadTasksRpc, async (_input, { paseo }) => {
+    remember(paseo);
     const supported = await daemonSupportsTasks();
     const root = await tasksRoot();
     if (!supported) return loadTasksOverview(root, {}, false);
@@ -881,58 +956,89 @@ export function registerTasks(
     return loadTasksOverview(root, runtime, true);
   });
 
-  server.handle(initTasksRpc, async () => initTasksStore(await tasksRoot()));
+  server.handle(initTasksRpc, async (_input, { paseo }) => {
+    remember(paseo);
+    return initTasksStore(await tasksRoot());
+  });
 
   server.handle(showTaskRpc, async ({ id }, { paseo }) => {
+    remember(paseo);
     const runtime = await collectTaskRuntime(paseo);
     return loadTaskDetail(await tasksRoot(), id, runtime, paseo, workerReports, rememberWorker);
   });
 
-  server.handle(readTaskFileRpc, async ({ taskId, path }) => readTaskProducedFile(await tasksRoot(), taskId, path));
+  server.handle(readTaskFileRpc, async ({ taskId, path }, { paseo }) => {
+    remember(paseo);
+    return readTaskProducedFile(await tasksRoot(), taskId, path);
+  });
 
-  server.handle(createChannelRpc, async (input) => ({
-    channel: await createTaskChannel(await tasksRoot(), input),
-  }));
+  server.handle(createChannelRpc, async (input, { paseo }) => {
+    remember(paseo);
+    return { channel: await createTaskChannel(await tasksRoot(), input) };
+  });
 
-  server.handle(renameChannelRpc, async (input) => ({
-    channel: await renameTaskChannel(await tasksRoot(), input),
-  }));
+  server.handle(renameChannelRpc, async (input, { paseo }) => {
+    remember(paseo);
+    return { channel: await renameTaskChannel(await tasksRoot(), input) };
+  });
 
-  server.handle(editChannelRpc, async (input) => ({
-    channel: await editTaskChannel(await tasksRoot(), input),
-  }));
+  server.handle(editChannelRpc, async (input, { paseo }) => {
+    remember(paseo);
+    return { channel: await editTaskChannel(await tasksRoot(), input) };
+  });
 
-  server.handle(setChannelArchivedRpc, async (input) => ({
-    channel: await archiveTaskChannel(await tasksRoot(), input),
-  }));
+  server.handle(setChannelArchivedRpc, async (input, { paseo }) => {
+    remember(paseo);
+    return { channel: await archiveTaskChannel(await tasksRoot(), input) };
+  });
 
-  server.handle(createTaskRpc, async (input, { paseo }) => ({
-    task: await createTaskAndLaunch(paseo, readConfig, await tasksRoot(), input, launchHooks),
-  }));
+  server.handle(createTaskRpc, async (input, { paseo }) => {
+    remember(paseo);
+    return {
+      task: await createTaskAndLaunch(paseo, readConfig, await tasksRoot(), input, launchHooks),
+    };
+  });
 
-  server.handle(startTaskRpc, async ({ id }, { paseo }) => ({
-    task: await startQueuedTask(paseo, readConfig, await tasksRoot(), id, launchHooks),
-  }));
+  server.handle(startTaskRpc, async ({ id }, { paseo }) => {
+    remember(paseo);
+    return {
+      task: await startQueuedTask(paseo, readConfig, await tasksRoot(), id, launchHooks),
+    };
+  });
 
-  server.handle(retryTaskRpc, async ({ id }, { paseo }) => ({
-    task: await retryFailedTask(paseo, readConfig, await tasksRoot(), id, launchHooks),
-  }));
+  server.handle(retryTaskRpc, async ({ id }, { paseo }) => {
+    remember(paseo);
+    return {
+      task: await retryFailedTask(paseo, readConfig, await tasksRoot(), id, launchHooks),
+    };
+  });
 
-  server.handle(deleteTaskRpc, async ({ id }, { paseo }) =>
-    deleteFailedTask(paseo, readConfig, await tasksRoot(), id, launchHooks),
-  );
+  server.handle(deleteTaskRpc, async ({ id }, { paseo }) => {
+    remember(paseo);
+    return deleteFailedTask(paseo, readConfig, await tasksRoot(), id, launchHooks);
+  });
 
-  server.handle(changeTaskModelRpc, async ({ id, provider }, { paseo }) => ({
-    task: await changeTaskAgentModel(paseo, readConfig, await tasksRoot(), id, provider, launchHooks),
-  }));
+  server.handle(changeTaskModelRpc, async ({ id, provider }, { paseo }) => {
+    remember(paseo);
+    return {
+      task: await changeTaskAgentModel(paseo, readConfig, await tasksRoot(), id, provider, launchHooks),
+    };
+  });
 
-  server.handle(sendTaskPromptRpc, async ({ id, prompt }, { paseo }) => ({
-    task: await sendTaskAgentPrompt(paseo, await tasksRoot(), id, prompt, launchHooks),
-  }));
+  server.handle(sendTaskPromptRpc, async ({ id, prompt }, { paseo }) => {
+    remember(paseo);
+    return {
+      task: await sendTaskAgentPrompt(paseo, await tasksRoot(), id, prompt, launchHooks),
+    };
+  });
 
   return {
     drainQueue,
+    remember,
     stop() {
+      stopRequests();
+      offRequestsTurnBefore();
+      offRequestsTurnAfter();
       offOpen();
       offActivity();
     },

@@ -1,16 +1,17 @@
 /**
  * RPC contracts and record shapes for FirstMate Tasks (channels, tasks, live
- * task pages, and repository clone/worktree safety operations).
+ * task pages, task workers, repository clones under `<home>/repos/`,
+ * local-only landing under a lock with a backup bundle, leftover inspection,
+ * and worktree safety checks).
  *
  * Every channel, task, and repository record is read and written by
  * `bin/fm-tasks` on the daemon; the app never writes files or re-implements
- * state derivation. Repository operations are gated behind `useRepoClones`.
+ * state derivation. Repository RPCs are gated behind `useRepoClones`.
  */
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
 import { AgentStatusSchema, CrewReportSchema } from "./fleet";
-
 export const TASK_LIFECYCLES = ["queued", "starting", "open", "paused", "moving", "done", "cancelled"] as const;
 export const TaskLifecycleSchema = z.enum(TASK_LIFECYCLES);
 export type TaskLifecycle = z.infer<typeof TaskLifecycleSchema>;
@@ -171,6 +172,7 @@ export type TaskWorker = z.infer<typeof TaskWorkerSchema>;
 export const TaskDetailSchema = z.object({
   task: TaskListItemSchema,
   brief: z.string().nullable(),
+  channelNotes: z.string().nullable().optional(),
   steps: z.array(TaskStepSchema),
   updates: z.array(TaskUpdateRowSchema),
   files: z.array(TaskFileEntrySchema),

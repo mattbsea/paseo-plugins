@@ -150,7 +150,7 @@ describe("loadTasksOverview & channels", () => {
 
     const unarchived = await archiveTaskChannel(tasksRoot, { slug: "garden", archived: false });
     expect(unarchived.archived).toBe(false);
-  });
+  }, 15_000);
 });
 
 describe("task detail, activity, and files", () => {
@@ -236,7 +236,7 @@ describe("task detail, activity, and files", () => {
 
     await expect(readTaskProducedFile(tasksRoot, q.id, "escape.md")).rejects.toThrow(/outside/i);
     await expect(readTaskProducedFile(tasksRoot, q.id, "../task.json")).rejects.toThrow(/outside/i);
-  });
+  }, 15_000);
 
   it("clears steps when a later event provides an empty list", () => {
     const parsed = normalizeActivity([

@@ -260,7 +260,8 @@ Finished `task-crew` workers have their "Ready to review" flag cleared automatic
 task agent completes a turn. Each task agent runs in its own desk folder
 under a shared **FirstMate Tasks** project, receives `data/task-charter.md` through Paseo's open hook,
 and respects the **Tasks working at once** queue limit (FIFO automatic drain, skipping **Later** tasks).
-The Files view also adds a **Home / Tasks** toggle while keeping `fm-tasks`-owned record files read-only.
+The Files view also adds a **Home / Tasks** toggle while keeping `fm-tasks`-owned record files and `.requests/` read-only.
+When Tasks is supported on Paseo 0.22+, the first mate's rendered charter gains a **Tasks** section (`templates/parts/tasks.md`): it reads `.index.md` (written atomically by the plugin whenever Tasks is initialized), offers once before creating a task without dispatching anything until you say yes, writes only channel `notes.md` (shown read-only on the task page) and `.requests/*.json` (reversible actions only; `done`, `cancel`, and `delete` stay button-only), includes **Needs you** and **To review** tasks in Bearings **Captain's Call**, and never prompts or archives task agents or their workers.
 
 **Repository clones in `repos/`** are wired behind an opt-in setting (*Use repository clones in
 `repos/`*, off by default), so nothing about today's behaviour changes until you turn it on. When on,
@@ -273,7 +274,7 @@ Pause/Resume/Done/Cancel/Reopen controls, PR watches, moving tasks, and repo man
 built yet; the existing FirstMate board and first mate behave as before. Polling
 never creates the tasks directory until you turn Tasks on, add a channel, or add a task.
 
-The plugin reads and writes channel and task records through **`bin/fm-tasks`**:
+The plugin reads and writes channel, task, and repository records through **`bin/fm-tasks`**:
 
 It needs Python 3.11 or newer and git 2.38 or newer. You say where everything is, every time: there is no
 default location.

@@ -74,6 +74,7 @@ export default function contribute(server: PluginServerContext) {
     return { config, resolvedHome: resolveHome(config), resolvedTasks: resolveTasksRoot(config) };
   });
   server.handle(writeConfig, async (patch, { paseo }) => {
+    tasks.remember(paseo);
     if (patch.tasksProvider !== undefined || patch.tasksModeId !== undefined) {
       const previous = await readFirstmateConfig();
       const defined = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
@@ -95,6 +96,7 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(loadFleetRpc, async (_input, { paseo }) => {
     watches.remember(paseo);
+    tasks.remember(paseo);
     const fleet = await loadFleet(paseo, await readFirstmateConfig(), reports, () => watches.runner.summaries());
     // A first mate launched before the plugin named its home gets its name the first time the board looks.
     const workspaceId = fleet.mate?.workspaceId ?? null;
@@ -106,16 +108,29 @@ export default function contribute(server: PluginServerContext) {
     return { agentTools: (await readAgentTools(paseo)) === true };
   });
 
-  server.handle(launchMateRpc, (input, { paseo }) => launchMate(paseo, input));
-  server.handle(adoptMateRpc, async ({ agentId }, { paseo }) => ({ config: await adoptMate(paseo, agentId) }));
+  server.handle(launchMateRpc, (input, { paseo }) => {
+    tasks.remember(paseo);
+    return launchMate(paseo, input);
+  });
+  server.handle(adoptMateRpc, async ({ agentId }, { paseo }) => {
+    tasks.remember(paseo);
+    return { config: await adoptMate(paseo, agentId) };
+  });
   server.handle(releaseMateRpc, async () => ({ config: await releaseMate() }));
-  server.handle(restartMateRpc, (_input, { paseo }) => restartMate(paseo));
+  server.handle(restartMateRpc, (_input, { paseo }) => {
+    tasks.remember(paseo);
+    return restartMate(paseo);
+  });
   server.handle(compactMateRpc, async (_input, { paseo }) => ({ agentId: await compactMate(paseo) }));
   server.handle(listCandidatesRpc, (_input, { paseo }) => listCandidates(paseo));
-  server.handle(askMateRpc, async (message, { paseo }) => ({ agentId: await askMate(paseo, message) }));
-  server.handle(askMateCommandRpc, async ({ command, args }, { paseo }) => ({
-    agentId: await askMate(paseo, { text: await commandText(command, args) }),
-  }));
+  server.handle(askMateRpc, async (message, { paseo }) => {
+    tasks.remember(paseo);
+    return { agentId: await askMate(paseo, message) };
+  });
+  server.handle(askMateCommandRpc, async ({ command, args }, { paseo }) => {
+    tasks.remember(paseo);
+    return { agentId: await askMate(paseo, { text: await commandText(command, args) }) };
+  });
   server.handle(markMateSeenRpc, (_input, { paseo }) => markMateSeen(paseo));
   server.handle(toggleWatch, async ({ name, enabled }, { paseo }) => {
     watches.remember(paseo);
@@ -198,8 +213,8 @@ export default function contribute(server: PluginServerContext) {
   return () => {
     unregisterRelay();
     unregisterCrewSeen();
-    tasks.stop();
     unregisterRepoFiles();
+    tasks.stop();
     watches.stop();
   };
 }

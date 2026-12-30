@@ -11,6 +11,7 @@ import { closingText } from "../fleet";
 import type { PaseoApi, TimelineEntry, TimelineItem } from "../host-types";
 import { runFmTasks } from "./command";
 import { INITIAL_PROMPT_ID_PREFIX } from "./launch";
+import { TASKS_REQUEST_MESSAGE_ID_PREFIX } from "./requests";
 
 const MAX_LOG_TEXT_CHARS = 4000;
 const MAX_TRACKED_MESSAGES = 5000;
@@ -26,13 +27,18 @@ function clipText(text: string): string {
 }
 
 function isInjectedMessage(text: string, clientMessageId?: string): boolean {
-  if (typeof clientMessageId === "string" && clientMessageId.startsWith(WATCH_MESSAGE_ID_PREFIX)) {
+  if (
+    typeof clientMessageId === "string" &&
+    (clientMessageId.startsWith(WATCH_MESSAGE_ID_PREFIX) ||
+      clientMessageId.startsWith(TASKS_REQUEST_MESSAGE_ID_PREFIX))
+  ) {
     return true;
   }
   const trimmed = text.trim();
   return (
     trimmed.startsWith("<paseo-system>") ||
     trimmed.startsWith("<firstmate-board>") ||
+    trimmed.startsWith("<firstmate-tasks-request>") ||
     /^<firstmate-watch(-dropped)?[\s>/]/.test(trimmed)
   );
 }

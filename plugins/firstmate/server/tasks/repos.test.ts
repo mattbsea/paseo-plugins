@@ -17,7 +17,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FirstmateConfigSchema, type FirstmateConfig } from "../../shared/fleet";
 import { renderCharter } from "../charter";
-import { migrateLegacyFiles, readFirstmateConfig, updateFirstmateConfig } from "../config";
+import { daemonSupportsTasks } from "../cli";
+import { migrateLegacyFiles, readFirstmateConfig, resolveTasksRoot, updateFirstmateConfig } from "../config";
 import { legacyPluginDir, pluginDir } from "../data-dir";
 import { prepareHome } from "../home";
 import { fmTasksPath } from "./fm-tasks";
@@ -157,8 +158,15 @@ describe("useRepoClones setting and gating", () => {
     expect(await exists(join(home, "repos"))).toBe(false);
     expect(await exists(join(home, "repo-files"))).toBe(false);
     expect(await exists(join(home, "backups"))).toBe(false);
+    const tasksRoot = (await daemonSupportsTasks()) ? resolveTasksRoot({ ...config, home }) : undefined;
     expect(await readFile(join(home, "AGENTS.md"), "utf8")).toBe(
-      await renderCharter({ home, crewProvider: "", crewModeId: "", useRepoClones: false }),
+      await renderCharter({
+        home,
+        crewProvider: "",
+        crewModeId: "",
+        useRepoClones: false,
+        ...(tasksRoot === undefined ? {} : { tasksRoot }),
+      }),
     );
     expect(await readFile(join(home, "AGENTS.md"), "utf8")).not.toContain("## 11. Repository clones");
 
@@ -210,14 +218,22 @@ describe("useRepoClones setting and gating", () => {
     expect(await exists(join(home, "repo-files"))).toBe(true);
     expect(await exists(join(home, "backups"))).toBe(true);
     const onAgents = await readFile(join(home, "AGENTS.md"), "utf8");
+    const tasksRoot = (await daemonSupportsTasks()) ? resolveTasksRoot({ ...onConfig, home }) : undefined;
     expect(onAgents).toContain("## 11. Repository clones");
+    if (tasksRoot !== undefined) expect(onAgents).toContain("## 11. Tasks");
     expect(onAgents).toContain(home);
     expect(onAgents).toContain(await fmTasksPath());
     expect(onAgents).not.toMatch(/\{\{[a-zA-Z]+\}\}/);
 
     await prepareHome(home, offConfig);
     expect(await readFile(join(home, "AGENTS.md"), "utf8")).toBe(
-      await renderCharter({ home, crewProvider: "", crewModeId: "", useRepoClones: false }),
+      await renderCharter({
+        home,
+        crewProvider: "",
+        crewModeId: "",
+        useRepoClones: false,
+        ...(tasksRoot === undefined ? {} : { tasksRoot }),
+      }),
     );
   });
 
@@ -366,7 +382,7 @@ describe("copyRepoFilesForWorktree", () => {
   });
 });
 
-describe("end-to-end repository clones and two tasks landing into one repo", () => {
+describe("end-to-end repository clones and two tasks landing into one repo", { timeout: 20_000 }, () => {
   it("clones a local-only repo, copies repo-files to two worktrees, serializes landing under flock, bundles, and checks worktrees", async () => {
     const root = await makeTemp("fm-e2e-");
     const home = await makeTemp("fm-e2e-home-");

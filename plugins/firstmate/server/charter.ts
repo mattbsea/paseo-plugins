@@ -53,20 +53,23 @@ export async function renderCharter(values: CharterValues, charter?: string): Pr
   const crewProvider = values.crewProvider.trim();
   const crewModeId = values.crewModeId.trim();
   const tasksRoot = values.tasksRoot?.trim() ?? "";
-  const [template, agents, crewProviderRule, crewModeRule, tasksPart] = await Promise.all([
+  const [template, agents, crewProviderRule, crewModeRule, repoClonesPart, tasksPart] = await Promise.all([
     charter ?? pluginCharter(),
     readTemplate(TEMPLATES.agents),
     crewProvider === ""
       ? part(TEMPLATES.crewProviderOpen, {})
       : part(TEMPLATES.crewProviderChosen, { crewProvider }),
     crewModeId === "" ? part(TEMPLATES.crewModeOpen, {}) : part(TEMPLATES.crewModeChosen, { crewModeId }),
+    values.useRepoClones === true
+      ? part(TEMPLATES.repoClones, { home: values.home, fmTasks: values.fmTasks ?? "fm-tasks" })
+      : Promise.resolve(""),
     tasksRoot === ""
       ? Promise.resolve("")
       : part(TEMPLATES.tasks, {
           home: values.home,
           tasksRoot,
           roleLabel: CREW_LABELS.role,
-          taskAgentRole: CREW_LABELS.taskAgentRole,
+          taskAgentRole: CREW_LABELS.taskRole,
           taskCrewRole: CREW_LABELS.taskCrewRole,
         }),
   ]);
@@ -80,15 +83,7 @@ export async function renderCharter(values: CharterValues, charter?: string): Pr
     crewProviderRule,
     crewModeRule,
   });
-  const extra = [
-    values.useRepoClones === true
-      ? await part(TEMPLATES.repoClones, { home: values.home, fmTasks: values.fmTasks ?? "fm-tasks" })
-      : "",
-    tasksPart,
-  ]
-    .map((section) => section.trim())
-    .filter((section) => section !== "")
-    .map((section) => `\n\n${section}`)
-    .join("");
+  const extras = [repoClonesPart.trim(), tasksPart.trim()].filter((section) => section !== "");
+  const extra = extras.length === 0 ? "" : `\n\n${extras.join("\n\n")}`;
   return `${fill(agents, { charter: `${body.trim()}${extra}` }).trimEnd()}\n`;
 }

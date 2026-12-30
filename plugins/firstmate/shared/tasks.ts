@@ -1,16 +1,17 @@
 /**
- * RPC contracts and record shapes for FirstMate Tasks (channels, tasks,
- * repository clones under `<home>/repos/`, local-only landing under a lock
- * with a backup bundle, leftover inspection, and worktree safety checks).
+ * RPC contracts and record shapes for FirstMate Tasks (channels, tasks, live
+ * task pages, task workers, repository clones under `<home>/repos/`,
+ * local-only landing under a lock with a backup bundle, leftover inspection,
+ * and worktree safety checks).
  *
- * Every channel, task, and repository record is written by `bin/fm-tasks` on
- * the daemon; the app never writes files or re-implements state derivation.
- * Repository RPCs are gated behind `useRepoClones`.
+ * Every channel, task, and repository record is read and written by
+ * `bin/fm-tasks` on the daemon; the app never writes files or re-implements
+ * state derivation. Repository RPCs are gated behind `useRepoClones`.
  */
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
-import { SuggestionSchema } from "./fleet";
+import { AgentStatusSchema, CrewReportSchema, SuggestionSchema } from "./fleet";
 
 /** A channel's folder name. */
 export const CHANNEL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -181,6 +182,25 @@ export const TasksOverviewSchema = z.object({
 });
 export type TasksOverview = z.infer<typeof TasksOverviewSchema>;
 
+export const TaskWorkerSchema = z.object({
+  key: z.string(),
+  name: z.string(),
+  agentId: z.string().nullable(),
+  title: z.string(),
+  project: z.string().nullable(),
+  status: AgentStatusSchema.nullable(),
+  archived: z.boolean(),
+  report: CrewReportSchema.nullable(),
+  pendingPermissions: z.number().int().nonnegative(),
+  cwd: z.string().nullable(),
+  updatedAt: z.string().nullable(),
+  hasBrief: z.boolean(),
+  briefPath: z.string().nullable(),
+  hasReport: z.boolean(),
+  reportPath: z.string().nullable(),
+});
+export type TaskWorker = z.infer<typeof TaskWorkerSchema>;
+
 export const TaskDetailSchema = z.object({
   task: TaskListItemSchema,
   brief: z.string().nullable(),
@@ -188,6 +208,7 @@ export const TaskDetailSchema = z.object({
   steps: z.array(TaskStepSchema),
   updates: z.array(TaskUpdateRowSchema),
   files: z.array(TaskFileEntrySchema),
+  workers: z.array(TaskWorkerSchema).default([]),
   agentArchived: z.boolean().optional(),
 });
 export type TaskDetail = z.infer<typeof TaskDetailSchema>;
@@ -308,6 +329,10 @@ export const sendTaskPrompt = defineRpc({
   }),
   output: z.object({ task: TaskListItemSchema }),
 });
+
+// ---------------------------------------------------------------------------
+// Repository clones, local-only landing/bundles, and worktree safety (step 4)
+// ---------------------------------------------------------------------------
 
 export const RepoModeSchema = z.enum(["direct-PR", "local-only", "reviewed-PR"]);
 export type RepoMode = z.infer<typeof RepoModeSchema>;

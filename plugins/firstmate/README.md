@@ -250,10 +250,14 @@ On Paseo 0.22 or newer, a **Tasks** link sits beside FirstMate in the sidebar wi
 tasks in **Needs you** and **To review**. Tasks opens a list grouped by channel, with **New channel**,
 rename/edit/archive channel modals, channel filtering (showing the channel's purpose), title search,
 an **Add a task…** bar at the bottom (channel chip, **Later** toggle, opens the created task right away),
-and a task page with clickable question answer buttons, **Start**, **Try again**, **Delete** (for
-failed starts), **Change model**, **Open in Paseo**, steps and updates from `activity.jsonl`, sibling
-tasks, read-only previews of files under `files/`, and an embedded live chat for open/paused/starting
-tasks (omitted on done, cancelled, and archived tasks). Each task agent runs in its own desk folder
+and a task page with clickable question answer buttons, a **Workers** card (live/archived `task-crew`
+workers merged with `workers/<name>/`, status labels, closing reports, project chips, read-only
+`report.md` / `brief.md` previews, and **Open in Paseo** highlighted on pending permissions),
+**Start**, **Try again**, **Delete** (for failed starts), **Change model**, **Open in Paseo**, steps
+and updates from `activity.jsonl`, sibling tasks, read-only previews of files under `files/`, and an
+embedded live chat for open/paused/starting tasks (omitted on done, cancelled, and archived tasks).
+Finished `task-crew` workers have their "Ready to review" flag cleared automatically once their parent
+task agent completes a turn. Each task agent runs in its own desk folder
 under a shared **FirstMate Tasks** project, receives `data/task-charter.md` through Paseo's open hook,
 and respects the **Tasks working at once** queue limit (FIFO automatic drain, skipping **Later** tasks).
 The Files view also adds a **Home / Tasks** toggle while keeping `fm-tasks`-owned record files and `.requests/` read-only.
@@ -278,9 +282,9 @@ the plugin uses `data/projects.md` and clones under `repos/`, copies untracked f
 exposes `firstmate.repos.*` calls through `bin/fm-tasks` (including local-only landing under
 `repos/.locks/<name>` with a backup bundle at `backups/<name>.bundle`).
 
-Live task-worker tracking, Pause/Resume/Done/Cancel/Reopen controls, PR watches, and moving tasks are
-not built yet; the existing FirstMate board and first mate behave as before. Polling never creates the
-tasks directory until you turn Tasks on, add a channel, or add a task.
+Pause/Resume/Done/Cancel/Reopen controls, PR watches, moving tasks, and repo management screens are not
+built yet; the existing FirstMate board and first mate behave as before. Polling
+never creates the tasks directory until you turn Tasks on, add a channel, or add a task.
 
 The plugin reads and writes channel, task, and repository records through **`bin/fm-tasks`**:
 

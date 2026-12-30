@@ -61,7 +61,7 @@ export function registerTaskOpenHook(
 ): () => void {
   return server.addHook("agent.open.before", async ({ request }) => {
     rememberAgent?.(request.agentId, request.labels);
-    if (request.labels[CREW_LABELS.role] !== CREW_LABELS.taskAgentRole) return undefined;
+    if (request.labels[CREW_LABELS.role] !== CREW_LABELS.taskRole) return undefined;
     if (request.purpose === "history") return undefined;
     if (!request.capabilities.appendSystemPrompt) {
       throw new Error(

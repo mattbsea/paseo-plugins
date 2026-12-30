@@ -772,19 +772,6 @@ export function TaskPage({
       </View>
     );
 
-  const channelNotesCard =
-    channelNotes === "" ? null : (
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Channel notes · {channelName}</Text>
-        <Markdown
-          source={channelNotes}
-          theme={theme}
-          fontSize={FONT_SIZE.small}
-          onOpenLink={(url) => void openExternalUrl(url).catch((caught: unknown) => toast.error(errorText(caught)))}
-        />
-      </View>
-    );
-
   const workersCard =
     workers.length === 0 ? null : (
       <View style={styles.card}>
@@ -885,6 +872,19 @@ export function TaskPage({
             </View>
           );
         })}
+      </View>
+    );
+
+  const channelNotesCard =
+    channelNotes === "" ? null : (
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Channel notes · {channelName}</Text>
+        <Markdown
+          source={channelNotes}
+          theme={theme}
+          fontSize={FONT_SIZE.small}
+          onOpenLink={(url) => void openExternalUrl(url).catch((caught: unknown) => toast.error(errorText(caught)))}
+        />
       </View>
     );
 

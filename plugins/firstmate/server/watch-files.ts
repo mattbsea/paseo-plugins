@@ -8,6 +8,10 @@
  * that way — and it has to be executable, since it is run as it is, by its `#!` line. A file that
  * fails any of that is still listed, as invalid with the reason, and never run.
  *
+ * **A recurring task watch** also says, in the same first lines, that what it files are tasks:
+ * `# task-channel: <slug>` (General when left out), `# task-title: <title>`, or a bare
+ * `# recurring-task:` line. Any one of them lists it under Scheduled on the Tasks screen.
+ *
  * **The plugin's own watches** (`BUILT_IN_WATCHES`) start as their namesakes in `templates/watches/`,
  * and follow the plugin until the captain edits them — the way `data/charter.md` does
  * (`charter-file.ts`). Each carries a `firstmate-watch <fingerprint>` line recording the version it
@@ -23,6 +27,7 @@ import { chmod, mkdir, open, readdir, readFile, stat, writeFile } from "node:fs/
 import { join } from "node:path";
 
 import { WATCHES_DIR } from "../shared/fleet";
+import { CHANNEL_SLUG_RE } from "../shared/tasks";
 import { parseSchedule, type Schedule } from "./watch-schedule";
 import { TEMPLATES, fill, readTemplate, type TemplatePath } from "./templates";
 
@@ -39,6 +44,13 @@ const HEADER_BYTES = 4096;
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const SCHEDULE_LINE = /^\s*(?:#|\/\/|--)\s*schedule:\s*(.*?)\s*$/i;
+const TASK_LINE = /^\s*(?:#|\/\/|--)\s*(task-channel|task-title|recurring-task):\s*(.*?)\s*$/i;
+
+/** What a recurring task watch's header says about the tasks it files. */
+export interface WatchTaskHeader {
+  channel: string;
+  title: string | null;
+}
 
 export interface WatchFile {
   name: string;
@@ -49,6 +61,20 @@ export interface WatchFile {
   schedule: Schedule | null;
   /** Why it cannot run, or null. */
   invalid: string | null;
+  /** Null unless the header marks it as a recurring task watch. */
+  task: WatchTaskHeader | null;
+}
+
+/** The task metadata a script's first lines declare, or null when they declare none. */
+export function taskHeader(text: string): WatchTaskHeader | null {
+  const found = new Map<string, string>();
+  for (const line of text.replace(/\r\n?/g, "\n").split("\n").slice(0, HEADER_LINES)) {
+    const match = TASK_LINE.exec(line);
+    const key = match?.[1]?.toLowerCase();
+    if (key !== undefined && !found.has(key)) found.set(key, match?.[2] ?? "");
+  }
+  if (found.size === 0) return null;
+  return { channel: found.get("task-channel") || "general", title: found.get("task-title") || null };
 }
 
 /** The schedule a script's first lines declare, as written, or null. */
@@ -78,12 +104,14 @@ function describe(error: unknown): string {
 
 async function readWatch(directory: string, name: string): Promise<WatchFile> {
   const path = join(directory, name);
+  let task: WatchTaskHeader | null = null;
   const invalid = (reason: string, scheduleText: string | null = null): WatchFile => ({
     name,
     path,
     scheduleText,
     schedule: null,
     invalid: reason,
+    task,
   });
   if (!NAME.test(name)) return invalid("its name may have only letters, digits, dots, dashes and underscores");
   let head: string;
@@ -94,6 +122,7 @@ async function readWatch(directory: string, name: string): Promise<WatchFile> {
   } catch (error) {
     return invalid(`it could not be read: ${describe(error)}`);
   }
+  task = taskHeader(head);
   const scheduleText = scheduleLine(head);
   if (scheduleText === null) {
     return invalid(`it has no "schedule:" comment in its first ${HEADER_LINES} lines`);
@@ -106,7 +135,10 @@ async function readWatch(directory: string, name: string): Promise<WatchFile> {
   }
   if ((mode & 0o111) === 0) return invalid("it is not executable (chmod +x)", scheduleText);
   if (!head.startsWith("#!")) return invalid("it has no #! line saying what runs it", scheduleText);
-  return { name, path, scheduleText, schedule, invalid: null };
+  if (task !== null && !CHANNEL_SLUG_RE.test(task.channel)) {
+    return invalid("its task-channel is not a channel's folder name ([a-z0-9-], at most 40)", scheduleText);
+  }
+  return { name, path, scheduleText, schedule, invalid: null, task };
 }
 
 /** Every watch in `<home>/watches/`, by name; none when the folder is missing. */

@@ -10,7 +10,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, relative } from "node:path";
 
-import { CREW_LABELS, type CrewReportSummary, type FirstmateConfig } from "../../shared/fleet";
+import { CREW_LABELS, type CrewReportSummary, type FirstmateConfig, type Suggestion } from "../../shared/fleet";
 import {
   BrokenChannelSchema,
   BrokenTaskSchema,
@@ -31,6 +31,7 @@ import {
   showTask as showTaskRpc,
   startTask as startTaskRpc,
   type Channel,
+  type ScheduledTask,
   type TaskDetail,
   type TaskFileEntry,
   type TaskStep,
@@ -40,11 +41,13 @@ import {
   type TasksOverview,
 } from "../../shared/tasks";
 import { daemonSupportsTasks } from "../cli";
-import { resolveTasksRoot } from "../config";
+import { resolveHome, resolveTasksRoot } from "../config";
 import { parseCrewReport } from "../crew-report";
 import { cleanRelative, readTextFile, resolveInHome } from "../files";
 import { ReportCache, listAgents } from "../fleet";
+import { isHomeReady, readSuggestions } from "../home";
 import type { PaseoAgent, PaseoApi } from "../host-types";
+import type { RecurringWatch } from "../watches";
 import { TaskActivityTracker, registerTaskActivityHooks } from "./activity";
 import { registerTaskOpenHook } from "./charter";
 import { FmTasksError, runFmTasks } from "./command";
@@ -58,6 +61,7 @@ import {
   sendTaskAgentPrompt,
   startQueuedTask,
 } from "./launch";
+import { withOpenTasks } from "./recurring";
 import { CHANNEL_SLUG_RE, TaskRequestsProcessor, type MoveTaskHook } from "./requests";
 
 const MAX_TASK_FILES = 200;
@@ -161,11 +165,20 @@ export async function initTasksStore(tasksRoot: string): Promise<{ tasksRoot: st
   };
 }
 
+/** What the list shows beside the records: from the first mate's home, not from the tasks folder. */
+export interface OverviewExtras {
+  suggestions?: Suggestion[];
+  recurring?: RecurringWatch[];
+}
+
 export async function loadTasksOverview(
   tasksRoot: string,
   runtime: Record<string, RuntimeEntry> = {},
   supported = true,
+  extras: OverviewExtras = {},
 ): Promise<TasksOverview> {
+  const suggestions = extras.suggestions ?? [];
+  const recurring = extras.recurring ?? [];
   if (!supported) {
     return {
       supported: false,
@@ -176,8 +189,11 @@ export async function loadTasksOverview(
       needsUser: 0,
       brokenChannels: [],
       brokenTasks: [],
+      suggestions: [],
+      scheduled: [],
     };
   }
+  const unopened = (): ScheduledTask[] => recurring.map((watch) => ({ ...watch, openTaskId: null, openTaskState: null }));
   if (!(await rootExists(tasksRoot))) {
     return {
       supported: true,
@@ -188,20 +204,25 @@ export async function loadTasksOverview(
       needsUser: 0,
       brokenChannels: [],
       brokenTasks: [],
+      suggestions,
+      scheduled: unopened(),
     };
   }
   const runtimeJson = JSON.stringify(runtime);
   try {
     const raw = await runFmTasks(tasksRoot, ["overview", "--runtime", "-"], { stdin: runtimeJson });
+    const tasks = TaskListItemSchema.array().parse(raw.tasks ?? []);
     const overview: TasksOverview = {
       supported: true,
       initialized: true,
       tasksRoot,
       channels: ChannelSchema.array().parse(raw.channels ?? []),
-      tasks: TaskListItemSchema.array().parse(raw.tasks ?? []),
+      tasks,
       needsUser: typeof raw.needsUser === "number" ? raw.needsUser : 0,
       brokenChannels: BrokenChannelSchema.array().parse(raw.brokenChannels ?? []),
       brokenTasks: BrokenTaskSchema.array().parse(raw.brokenTasks ?? []),
+      suggestions,
+      scheduled: await withOpenTasks(tasksRoot, recurring, tasks),
     };
     await writeTasksIndex(tasksRoot, overview).catch((error: unknown) => {
       console.warn("[firstmate] could not write .index.md:", error);
@@ -218,6 +239,8 @@ export async function loadTasksOverview(
         needsUser: 0,
         brokenChannels: [],
         brokenTasks: [],
+        suggestions,
+        scheduled: unopened(),
       };
     }
     throw error;
@@ -339,7 +362,9 @@ function formatActivityText(event: Record<string, unknown>): string {
   if (type === "created") {
     const channel = firstString(event.channel);
     const from = firstString(event.from);
-    if (channel !== null) return `Created in #${channel}${from === null ? "" : ` (${from})`}.`;
+    const watch = firstString(event.watch);
+    const source = from === null ? "" : ` (${from}${watch === null ? "" : `: ${watch}`})`;
+    if (channel !== null) return `Created in #${channel}${source}.`;
     return explicit ?? "Task created.";
   }
   if (type === "message") {
@@ -877,7 +902,11 @@ export interface TasksRegistration {
 export function registerTasks(
   server: PluginServerContext,
   readConfig: () => Promise<FirstmateConfig>,
-  options: { onMoveTask?: MoveTaskHook | undefined } = {},
+  options: {
+    onMoveTask?: MoveTaskHook | undefined;
+    /** The recurring task watches, from the watch runner. */
+    recurringWatches?: (() => Promise<RecurringWatch[]>) | undefined;
+  } = {},
 ): TasksRegistration {
   const activity = new TaskActivityTracker();
   // Dedicated ReportCache for task-crew workers so loadFleet's retain() never evicts them.
@@ -947,13 +976,31 @@ export function registerTasks(
   });
   const stopRequests = requests.start();
 
+  /** Suggestions and recurring watches; a failure to read either leaves the tasks on screen. */
+  async function overviewExtras(): Promise<OverviewExtras> {
+    const [suggestions, recurring] = await Promise.all([
+      (async () => {
+        const home = resolveHome(await readConfig());
+        return (await isHomeReady(home)) ? readSuggestions(home) : [];
+      })().catch((error: unknown) => {
+        console.warn("[firstmate] could not read suggestions for Tasks:", error);
+        return [];
+      }),
+      (options.recurringWatches?.() ?? Promise.resolve([])).catch((error: unknown) => {
+        console.warn("[firstmate] could not read recurring watches for Tasks:", error);
+        return [];
+      }),
+    ]);
+    return { suggestions, recurring };
+  }
+
   server.handle(loadTasksRpc, async (_input, { paseo }) => {
     remember(paseo);
     const supported = await daemonSupportsTasks();
     const root = await tasksRoot();
     if (!supported) return loadTasksOverview(root, {}, false);
     const runtime = (await rootExists(root)) ? await collectTaskRuntime(paseo) : {};
-    return loadTasksOverview(root, runtime, true);
+    return loadTasksOverview(root, runtime, true, await overviewExtras());
   });
 
   server.handle(initTasksRpc, async (_input, { paseo }) => {

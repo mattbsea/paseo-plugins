@@ -32,6 +32,42 @@ It runs in the first mate's home with these in its environment:
 | `FIRSTMATE_BACKLOG` | The backlog, `data/backlog.md`. |
 | `FIRSTMATE_WATCH_NAME` | The script's file name. |
 | `FIRSTMATE_WATCH_STATE` | A directory of its own, kept between runs, to remember what it last saw. |
+| `FIRSTMATE_TASKS` | The Tasks folder. Set only on a Paseo that has Tasks (0.22 or newer). |
+| `FIRSTMATE_TASKS_REQUESTS` | Its `.requests/`, where a recurring task watch files its task. |
+
+## Recurring tasks
+
+A watch can file a task instead of printing. It says so in its first 20 lines, which also lists it
+under **Scheduled** in Tasks, with its switch:
+
+| Comment | What it says |
+| --- | --- |
+| `# task-channel: <slug>` | The channel its tasks go to: the folder name. `general` when left out. |
+| `# task-title: <title>` | The title shown under Scheduled. The file name when left out. |
+| `# recurring-task:` | Marks it as one when it needs neither of the others. |
+
+When due, it writes a request into `$FIRSTMATE_TASKS_REQUESTS`, under a `.tmp` name first and then
+renamed to `.json`, and prints nothing:
+
+```sh
+#!/bin/sh
+# schedule: 0 9 * * 1
+# task-channel: general
+# task-title: Check the backups ran
+set -eu
+: "${FIRSTMATE_TASKS_REQUESTS:?this Paseo has no Tasks}"
+mkdir -p "$FIRSTMATE_TASKS_REQUESTS"
+request="$FIRSTMATE_TASKS_REQUESTS/$(date +%Y%m%dT%H%M%S)-$FIRSTMATE_WATCH_NAME-$$"
+cat > "$request.json.tmp" <<EOF
+{"action": "create-task", "from": "recurring", "watch": "$FIRSTMATE_WATCH_NAME",
+ "channel": "general", "title": "Check the backups ran",
+ "brief": "Check that last week's backups ran, and say what you found."}
+EOF
+mv "$request.json.tmp" "$request.json"
+```
+
+With `watch` set, a due run makes no new task while the last one from this watch is still open. The
+outcome is written beside the request as `.result.json`.
 
 ## What it prints
 

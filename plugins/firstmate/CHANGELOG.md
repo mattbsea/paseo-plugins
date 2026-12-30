@@ -11,17 +11,26 @@ read before you move.
 
 ### Added
 
+- **Suggestions, recurring tasks and Scheduled on the Tasks list** (Paseo 0.22+):
+  - **Suggested** shows the board's suggestions with **Start** (a task in the viewed channel, else General,
+    then the suggestion is taken off) and **Dismiss**.
+  - **Recurring tasks** are watches that file a `create-task` request with `"from": "recurring"` and their
+    `"watch"` name. No new task is made while the last from that watch is open; what each watch last filed
+    is in `<tasksRoot>/.recurring/`, and `fm-tasks task create --watch` also keeps the name in the task's
+    history. Recurring titles are dated. Watch scripts now get `FIRSTMATE_TASKS` and
+    `FIRSTMATE_TASKS_REQUESTS`.
+  - **Scheduled** lists those watches with their next run, open task, last failure and on/off switch.
+- **Task workers (`task-crew`), `crew-seen` clearing, and Workers card** (Paseo 0.22+):
+  - Standardizes `CREW_LABELS.taskRole` (`"task"`) and `CREW_LABELS.taskCrewRole` (`"task-crew"`), aligns `templates/data/task-charter.md` with `subscribe: true`, `task/<id>` branches, `repo-files/`, and `repos/.locks/` rules, and keeps the FirstMate board and steer relay strictly scoped to `firstmate.role=crew`.
+  - Extends `server/crew-seen.ts` to clear `requiresAttention` (`"finished"`) on `firstmate.role=task-crew` children when their parent `firstmate.role=task` agent completes a turn.
+  - Extends `TaskDetail` with merged live/archived `task-crew` agents and `<taskFolder>/workers/<name>/{brief,report}.md` folders (using a dedicated `ReportCache` for closing status lines), adds symlink-safe read-only previews for `workers/<name>/brief.md` and `workers/<name>/report.md`, and follows up queue drainage when a `task-crew` worker settles.
+  - Adds the **Workers** card on the task page (desktop and phone) with status tone/label, closing report line, project chip, `report.md` / `brief.md` preview buttons, and **Open in Paseo** (highlighted when waiting on a permission).
 - **First mate Tasks integration** (Paseo 0.22+):
   - **`.index.md` writer (`server/tasks/index-file.ts`):** atomically writes `<tasksRoot>/.index.md` whenever `tasksRoot` exists (never creating it when uninitialized), highlighting **Needs you** and **To review** first, then active channels and every task.
   - **`.requests/` queue processor (`server/tasks/requests.ts`):** watches/sweeps `<tasksRoot>/.requests/*.json` idempotently with atomic `.result.json` replies, symlink/traversal/malformed-JSON guards, and strict allowlist (`create-channel`, `rename-channel`, `archive-channel`, `create-task`, `move-task` returning a clean step-9 refusal until wired, and `add-repo` forwarded with single-line quoted untrusted fields). Explicitly refuses `done`, `cancel`, `delete`, and unknown actions, and notifies `requesterAgentId` only when it is the configured live first mate or a live task agent owned by a non-closed task record (waiting while mid-turn).
   - **Channel `notes.md`:** exposed read-only on `TaskDetail` and `TaskPage`, untouched by channel rename/edit/archive; `.requests/` marked read-only in the Files view.
   - **First mate charter block (`templates/parts/tasks.md`):** appended when Paseo supports Tasks (0.22+) without modifying `templates/data/charter.md`, covering `.index.md`, `.requests/`, Decision 3a offer-before-creating, task-agent boundaries, `add-repo` approval, and Bearings **Captain's Call**.
   - **Envelope folding & activity filtering:** `<firstmate-tasks-request>` envelopes fold in the FirstMate chat transcript and are skipped as user messages in task `activity.jsonl`.
-- **Task workers (`task-crew`), `crew-seen` clearing, and Workers card** (Paseo 0.22+):
-  - Standardizes `CREW_LABELS.taskRole` (`"task"`) and `CREW_LABELS.taskCrewRole` (`"task-crew"`), aligns `templates/data/task-charter.md` with `subscribe: true`, `task/<id>` branches, `repo-files/`, and `repos/.locks/` rules, and keeps the FirstMate board and steer relay strictly scoped to `firstmate.role=crew`.
-  - Extends `server/crew-seen.ts` to clear `requiresAttention` (`"finished"`) on `firstmate.role=task-crew` children when their parent `firstmate.role=task` agent completes a turn.
-  - Extends `TaskDetail` with merged live/archived `task-crew` agents and `<taskFolder>/workers/<name>/{brief,report}.md` folders (using a dedicated `ReportCache` for closing status lines), adds symlink-safe read-only previews for `workers/<name>/brief.md` and `workers/<name>/report.md`, and follows up queue drainage when a `task-crew` worker settles.
-  - Adds the **Workers** card on the task page (desktop and phone) with status tone/label, closing report line, project chip, `report.md` / `brief.md` preview buttons, and **Open in Paseo** (highlighted when waiting on a permission).
 - **Repository clones, `repo-files/` and local-only safety behind a setting** (*Use repository clones in `repos/`*, off by default). While off, nothing about today's behaviour changes. While on, the plugin creates `repos/`, `repo-files/` and `backups/`, appends the repository-clones instructions to `AGENTS.md`, copies `repo-files/<name>/` into new trusted worktrees via `worktree.create.after`, and exposes `firstmate.repos.*` RPCs backed by `bin/fm-tasks` (locked fetch, locked local-only fast-forward landing to the approved commit with a backup bundle, leftovers inspection, and safe worktree checks/removal).
 - **Task creation, desks, charter injection, and live task chat** (Paseo 0.22+):
   - **Add a task…** at the bottom of the Tasks list (channel chip defaulting to the viewed channel or General, **Later** toggle, immediate selection/opening of the created task, auto-initializing `tasks/` if needed).

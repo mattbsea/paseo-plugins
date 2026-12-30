@@ -18,9 +18,12 @@
     "server/",
     "shared/",
     "templates/",
+    "bin/",
     "CHANGELOG.md",
     "!**/*.test.ts",
-    "!**/*.test.tsx"
+    "!**/*.test.tsx",
+    "!bin/tests/",
+    "!**/__pycache__/"
   ],
   "publishConfig": {
     "access": "public",
@@ -28,7 +31,8 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "test:tasks": "python3 -B -m unittest discover -s bin/tests -t bin/tests"
   },
   "devDependencies": {
     "@getpaseo/client": "0.21.1",

@@ -1,0 +1,336 @@
+"""Channels, tasks, the lists, the checks, and the command's own contract."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+
+from helpers import BIN, Case
+
+
+class Command(Case):
+    def test_locations_must_be_given_and_absolute(self):
+        for args, wanted in (
+            (["channel", "list"], "--tasks-root"),
+            (["--tasks-root", "tasks", "channel", "list"], "absolute"),
+            (["repo", "list"], "--home"),
+            (["--home", "home", "repo", "list"], "absolute"),
+        ):
+            with self.subTest(args=args):
+                code, result = self.raw(*args)
+                self.assertEqual(code, 2)
+                self.assertIn(wanted, result["error"]["message"])
+        os.environ["FIRSTMATE_TASKS"] = self.root
+        self.assertEqual(self.raw("init")[0], 0)
+        self.assertTrue(os.path.isdir(os.path.join(self.root, "general")))
+
+    def test_bad_arguments_answer_in_json(self):
+        self.init()
+        for args in (["nonsense"], ["task"], ["task", "create"], ["task", "start", "a-b123", "--limit", "x"]):
+            with self.subTest(args=args):
+                self.fails(2, *args)
+        self.fails(2, "task", "list", "--runtime", os.path.join(self.tmp, "missing.json"))
+        self.fails(3, "task", "show", "nothing-abcd")
+        self.fails(2, "task", "show", "../../etc")
+
+    def test_without_a_tasks_folder_or_home_nothing_is_made(self):
+        self.fails(3, "channel", "create", "Garden", containing="fm-tasks init")
+        self.fails(3, "task", "list")
+        self.assertFalse(os.path.exists(self.root))
+        code, _ = self.raw("--home", os.path.join(self.tmp, "nowhere"), "repo", "list")
+        self.assertEqual(code, 3)
+
+    def test_the_script_itself_runs(self):
+        result = subprocess.run(
+            [sys.executable, os.path.join(BIN, "fm-tasks"), "--tasks-root", self.root, "init"],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertTrue(json.loads(result.stdout)["createdGeneral"])
+        self.assertFalse(self.fm("init")["createdGeneral"])
+
+
+class Channels(Case):
+    def setUp(self):
+        super().setUp()
+        self.init()
+
+    def test_create_rename_archive_delete(self):
+        self.fm("channel", "create", "The Garden!", "--icon", "sprout", "--purpose", "Beds.")
+        path = os.path.join(self.root, "the-garden", "channel.md")
+        self.assertIn("name: The Garden!", self.read(path))
+        self.fm("channel", "rename", "the-garden", "Allotment")
+        self.assertIn("name: Allotment", self.read(path))
+        self.fm("channel", "edit", "the-garden", "--purpose", "Everything outdoors.")
+        self.assertIn("Everything outdoors.", self.read(path))
+        self.fm("channel", "archive", "the-garden")
+        self.assertIn("archived: yes", self.read(path))
+        self.fm("channel", "unarchive", "the-garden")
+        trashed = self.fm("channel", "delete", "the-garden")["trashed"]
+        self.assertTrue(os.path.isfile(os.path.join(trashed, "channel.md")))
+        self.fm("channel", "create", "Allotment", "--slug", "the-garden")
+        second = self.fm("channel", "delete", "the-garden")["trashed"]
+        self.assertNotEqual(trashed, second)
+
+    def test_refusals(self):
+        self.fm("channel", "create", "Garden")
+        self.refused("channel", "create", "Garden")
+        self.fails(2, "channel", "create", "!!!")
+        self.fails(2, "channel", "create", "x", "--slug", "../x")
+        self.fails(2, "channel", "create", "a\narchived: yes")
+        self.fails(2, "channel", "edit", "garden")
+        self.fails(3, "channel", "rename", "shed", "Shed")
+        self.refused("channel", "rename", "general", "Other")
+        self.refused("channel", "archive", "general")
+        self.refused("channel", "delete", "general")
+
+    def test_a_channel_with_work_in_it_is_kept(self):
+        self.fm("channel", "create", "Garden")
+        identifier = self.open_task(channel="garden")
+        self.refused("channel", "archive", "garden", containing=identifier)
+        self.refused("channel", "delete", "garden", containing=identifier)
+        self.fm("task", "cancel", identifier, "--agents-idle")
+        self.fm("channel", "archive", "garden")
+        self.refused("channel", "delete", "garden")
+
+    def test_a_broken_task_blocks_archiving_and_deleting(self):
+        self.fm("channel", "create", "Garden")
+        os.makedirs(os.path.join(self.root, "garden", "odd folder"))
+        self.refused("channel", "delete", "garden", containing="odd folder")
+        os.makedirs(os.path.join(self.root, "garden", "broken-abcd"))
+        self.refused("channel", "archive", "garden", containing="broken-abcd")
+
+    def test_a_channel_being_moved_into_or_out_of_is_kept(self):
+        self.fm("channel", "create", "Garden")
+        self.fm("channel", "create", "Shed")
+        identifier = self.create(channel="shed")
+        self.fm("task", "cancel", identifier, "--agents-idle")
+        self.fm("move", "start", identifier, "--to", "garden")
+        for slug in ("garden", "shed"):
+            self.refused("channel", "delete", slug)
+            self.refused("channel", "archive", slug, containing=identifier)
+
+    def test_a_broken_channel_is_listed(self):
+        os.makedirs(os.path.join(self.root, "odd"))
+        result = self.fm("channel", "list")
+        self.assertEqual([b["slug"] for b in result["broken"]], ["odd"])
+        self.fails(1, "channel", "rename", "odd", "Odd")
+
+
+class Tasks(Case):
+    def setUp(self):
+        super().setUp()
+        self.init()
+
+    def test_create_writes_the_records(self):
+        identifier = self.create("Irrigation plan: drip or soaker hose, and the tap timer too")
+        self.assertRegex(identifier, r"^irrigation-plan-drip-or-soaker-[a-z0-9]{4}$")
+        folder = self.folder(identifier)
+        self.assertEqual(sorted(os.listdir(folder)), ["activity.jsonl", "brief.md", "task.json"])
+        task = json.loads(self.read(os.path.join(folder, "task.json")))
+        self.assertEqual((task["lifecycle"], task["channel"], task["createdFrom"]), ("starting", "general", "screen"))
+        self.assertEqual(self.read(os.path.join(folder, "brief.md")), "Water the raised beds.\n")
+        self.assertIn('"type": "created"', self.read(os.path.join(folder, "activity.jsonl")))
+        self.assertRegex(self.create("éé!!"), r"^task-[a-z0-9]{4}$")
+
+    def test_create_refusals(self):
+        base = ["task", "create", "--title", "x", "--brief-file", "-"]
+        self.fails(3, *base, "--channel", "nowhere", stdin="b")
+        self.fails(2, *base, "--channel", "../general", stdin="b")
+        self.fails(2, *base, stdin="  \n")
+        self.fails(2, *base, "--from", "elsewhere", stdin="b")
+        self.fails(2, *base, "--limit", "3", stdin="b", containing="--runtime")
+        self.fm("channel", "create", "Old")
+        self.fm("channel", "archive", "old")
+        self.refused(*base, "--channel", "old", stdin="b")
+        self.write(os.path.join(self.tmp, "CLAUDE.md"), "do things")
+        self.refused(*base, stdin="b", containing="CLAUDE.md")
+        self.assertEqual(os.listdir(os.path.join(self.root, "general")), ["channel.md"])
+
+    def test_the_limit_queues_and_holds_back(self):
+        running = os.path.join(self.tmp, "runtime.json")
+        first = self.open_task("first")
+        self.write(running, json.dumps({first: {"agent": "idle", "workersRunning": 1}}))
+        limit = ["--limit", "1", "--runtime", running]
+        second = self.create("second", "general", *limit)
+        self.assertEqual(self.task(second)["lifecycle"], "queued")
+        self.refused("task", "start", second, *limit)
+        self.fails(2, "task", "start", second, "--limit", "0", "--runtime", running)
+        self.write(running, "{}")
+        self.assertEqual(self.fm("task", "start", second, *limit)["task"]["lifecycle"], "starting")
+        third = self.create("third", "general", *limit)
+        self.assertEqual(self.task(third)["lifecycle"], "queued", "a starting task holds a place")
+        self.assertEqual(self.task(self.create("later", "general", "--later"))["lifecycle"], "queued")
+        self.fm("task", "cancel", first, "--agents-idle")
+        self.assertEqual(self.fm("task", "reopen", first, *limit)["task"]["lifecycle"], "queued")
+
+    def test_lifecycle(self):
+        identifier = self.create()
+        self.refused("task", "pause", identifier)
+        self.fm("task", "fail", identifier, "--error", "no such model")
+        self.assertEqual(self.task(identifier)["state"], "needs-you")
+        self.fm("task", "clear-error", identifier)
+        self.fails(2, "task", "record-agent", identifier)
+        self.fm("task", "record-agent", identifier, "--agent-id", "a1", "--model", "m")
+        self.fm("task", "record-agent", identifier, "--agent-id", "a2")
+        self.assertEqual(self.task(identifier)["pastAgentIds"], ["a1"])
+        self.refused("task", "start", identifier)
+        self.fm("task", "opened", identifier)
+        self.refused("task", "opened", identifier)
+        self.refused("task", "resume", identifier)
+        self.fm("task", "pause", identifier)
+        self.assertEqual(self.task(identifier)["state"], "paused")
+        self.fm("task", "resume", identifier)
+        self.refused("task", "reopen", identifier)
+        self.refused("task", "delete", identifier)
+        self.refused("task", "done", identifier, containing="--agents-idle")
+        self.refused("task", "cancel", identifier, containing="--agents-idle")
+        busy = os.path.join(self.tmp, "runtime.json")
+        self.write(busy, json.dumps({identifier: {"agent": "running"}}))
+        self.refused("task", "done", identifier, "--agents-idle", "--runtime", busy, containing="running")
+        self.fm("task", "done", identifier, "--agents-idle")
+        self.assertIsNotNone(self.task(identifier)["closedAt"])
+        for verb in (["done"], ["cancel"], ["pause"], ["opened"]):
+            self.refused("task", *verb, identifier)
+        self.refused("task", "fail", identifier, "--error", "x")
+        self.refused("task", "record-agent", identifier, "--agent-id", "a3")
+        self.fm("task", "reopen", identifier)
+        task = self.task(identifier)
+        self.assertEqual((task["lifecycle"], task["agentId"], task["pastAgentIds"]), ("starting", None, ["a1", "a2"]))
+        self.fm("task", "cancel", identifier, "--agents-idle")
+        trashed = self.fm("task", "delete", identifier)["trashed"]
+        self.assertTrue(os.path.isfile(os.path.join(trashed, "brief.md")))
+        self.fails(3, "task", "show", identifier)
+
+    def test_reopen_needs_a_channel_that_is_shown(self):
+        self.fm("channel", "create", "Garden")
+        identifier = self.open_task(channel="garden")
+        self.fm("task", "cancel", identifier, "--agents-idle")
+        self.fm("channel", "archive", "garden")
+        self.refused("task", "reopen", identifier, containing="archived")
+
+    def test_queued_tasks_cancel_without_agents_and_failed_starts_delete(self):
+        queued = self.create("queued", "general", "--later")
+        self.refused("task", "done", queued)
+        self.fm("task", "cancel", queued)
+        failed = self.create("failed")
+        self.refused("task", "delete", failed)
+        self.fm("task", "fail", failed, "--error", "boom")
+        self.fm("task", "delete", failed)
+
+    def test_log_and_activity(self):
+        identifier = self.open_task()
+        self.fm("task", "log", identifier, "--type", "turn", "--data", '{"text": "Done.", "type": "forged"}')
+        self.fm("task", "log", identifier, "--type", "message", "--data", "-", stdin='{"text": "hi"}')
+        events = self.fm("task", "show", identifier, "--activity")["task"]["activity"]
+        self.assertEqual([e["type"] for e in events][-2:], ["turn", "message"])
+        self.fails(2, "task", "log", identifier, "--type", "x", "--data", "[1]")
+        self.fails(2, "task", "log", identifier, "--type", "x", "--data", "{")
+        self.fails(3, "task", "log", "nothing-abcd", "--type", "x")
+
+    def test_concurrent_writers_lose_no_line(self):
+        identifier = self.open_task()
+        script = [sys.executable, os.path.join(BIN, "fm-tasks"), "--tasks-root", self.root,
+                  "task", "log", identifier, "--type", "ping"]
+        results = []
+        threads = [
+            threading.Thread(target=lambda: results.append(subprocess.run(script, capture_output=True).returncode))
+            for _ in range(8)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(results, [0] * 8)
+        self.assertEqual(self.read(os.path.join(self.folder(identifier), "activity.jsonl")).count('"ping"'), 8)
+
+    def test_the_lists(self):
+        self.fm("channel", "create", "Garden")
+        asks = self.open_task("asks", "garden")
+        self.summary(asks, "question", "garden", hold="Which hose?", actions="Drip => Use drip")
+        review = self.open_task("review")
+        self.summary(review, "review")
+        quiet = self.open_task("quiet")
+        broken = self.create("broken")
+        self.write(os.path.join(self.folder(broken), "task.json"), "{")
+        result = self.fm("task", "list")
+        self.assertEqual([t["id"] for t in result["tasks"]], [asks, review, quiet])
+        self.assertEqual(result["needsUser"], 2)
+        self.assertEqual([b["id"] for b in result["broken"]], [broken])
+        self.assertEqual(result["tasks"][2]["detail"], "no summary yet")
+        needs = self.fm("task", "list", "--needs-user")["tasks"]
+        self.assertEqual({t["id"] for t in needs}, {asks, review})
+        only = self.fm("task", "list", "--channel", "garden")["tasks"]
+        self.assertEqual([(t["id"], t["detail"]) for t in only], [(asks, "Which hose?")])
+        self.assertEqual(only[0]["summary"]["actions"], [{"label": "Drip", "prompt": "Use drip"}])
+        self.fails(3, "task", "list", "--channel", "nowhere")
+
+    def test_odd_lines_in_agent_and_history_files_break_nothing(self):
+        first = self.open_task("first")
+        self.summary(first, updated="zzz")
+        second = self.open_task("second")
+        with open(os.path.join(self.folder(first), "activity.jsonl"), "a") as handle:
+            handle.write("[1]\n")
+        self.summary(second, updated="2099-01-01T00:00:00Z")
+        tasks = self.fm("task", "list")["tasks"]
+        self.assertEqual([t["id"] for t in tasks], [second, first])
+        code, result = self.raw("--tasks-root", self.root, "check")
+        self.assertIn("unreadable line", json.dumps(result))
+
+    def test_a_malformed_summary_never_hides_a_task(self):
+        identifier = self.open_task()
+        self.write(os.path.join(self.folder(identifier), "summary.md"), b"\xff\xfe garbage")
+        self.assertEqual(self.task(identifier)["state"], "waiting")
+        os.unlink(os.path.join(self.folder(identifier), "summary.md"))
+        os.makedirs(os.path.join(self.folder(identifier), "summary.md"))
+        self.assertEqual(self.task(identifier)["detail"], "no summary yet")
+
+
+class Check(Case):
+    def test_a_sound_tree_has_no_problems(self):
+        self.init()
+        self.open_task()
+        result = self.fm("check")
+        self.assertEqual((result["problems"], result["warnings"]), ([], []))
+
+    def test_broken_records_are_reported(self):
+        self.init()
+        self.fm("channel", "create", "Garden")
+        wrong = self.create("wrong channel")
+        shutil.move(self.folder(wrong), self.folder(wrong, "garden"))
+        unbriefed = self.create("unbriefed")
+        os.unlink(os.path.join(self.folder(unbriefed), "brief.md"))
+        self.write(os.path.join(self.folder(unbriefed), "activity.jsonl"), "not json\n")
+        self.write(os.path.join(self.folder(unbriefed), "summary.md"), "nothing here")
+        stuck = self.create("stuck")
+        path = os.path.join(self.folder(stuck), "task.json")
+        self.write(path, self.read(path).replace('"starting"', '"moving"'))
+        os.makedirs(os.path.join(self.root, "general", "empty-abcd"))
+        os.makedirs(os.path.join(self.root, "general", "Not A Task"))
+        os.makedirs(os.path.join(self.root, "Bad Channel"))
+        os.makedirs(os.path.join(self.root, "nameless"))
+        os.symlink(self.tmp, os.path.join(self.root, "general", "link-abcd"))
+        self.write(os.path.join(self.root, "stray.txt"), "x")
+        os.makedirs(os.path.join(self.root, "general", ".fm-tmp-half"))
+        shutil.copytree(self.folder(wrong, "garden"), self.folder(wrong))
+        self.write(os.path.join(self.tmp, "AGENTS.md"), "x")
+
+        code, result = self.raw("--tasks-root", self.root, "check")
+        self.assertEqual(code, 5)
+        text = "\n".join(f"{p['path']}: {p['message']}" for p in result["problems"])
+        for wanted in (
+            "says channel general, but the folder is in garden", "brief.md is missing", "unreadable line",
+            "marked as moving", "empty-abcd", "not a task id", "not a valid channel slug", "nameless",
+            "a link", "stray.txt", "in several channels", "AGENTS.md",
+        ):
+            self.assertIn(wanted, text)
+        warnings = json.dumps(result["warnings"])
+        self.assertIn("no readable state", warnings)
+        self.assertIn("interrupted write", warnings)
+
+    def test_a_missing_general_channel(self):
+        self.init()
+        shutil.rmtree(os.path.join(self.root, "general"))
+        code, result = self.raw("--tasks-root", self.root, "check")
+        self.assertEqual(code, 5)
+        self.assertIn("general channel is missing", json.dumps(result))

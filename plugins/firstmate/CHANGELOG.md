@@ -7,6 +7,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Every version
 as `@gpambrozio/paseo-firstmate` and tagged here, so a version is something to install and a line to
 read before you move.
 
+## [Unreleased]
+
+### Added
+
+- **`bin/fm-tasks`**, a Python 3 command (standard library only, 3.11) for the coming Tasks feature: channels and tasks kept as folders, moving a task between channels with backup and rollback, one clone per repository with local-only landing and a backup bundle, and refusing to remove unfinished work. **Nothing in the plugin calls it yet**, so the plugin behaves as before. See *Tasks: the command* in `README.md`.
+
 ## [0.5.0-fork.2]
 
 _Follow-up cleanups after review: wording of the iOS claims and the keyboard evidence, the Parley pill is registered only where `ComposerPill` exists, and a test for the keyboard padding._

@@ -244,6 +244,37 @@ the home, the backlog, and a folder of its own to remember what it has already r
 `pr-watch`, a new version of FirstMate replaces it; once you have, yours is kept, and the card says when
 FirstMate's has changed. The first mate adds or changes a watch only when you say so.
 
+## Tasks: the command
+
+`bin/fm-tasks` is the first piece of a Tasks feature: channels holding tasks as real folders, one
+repository list with one clone each, and task work in git worktrees. **The plugin does not use it yet**;
+there is no Tasks screen, and nothing changes for your first mate.
+
+It needs Python 3.11 or newer and git 2.38 or newer. You say where everything is, every time: there is no
+default location.
+
+```sh
+fm-tasks --tasks-root /path/to/tasks init
+fm-tasks --tasks-root /path/to/tasks task list --needs-user
+fm-tasks --home /path/to/home repo leftovers /path/to/a/repository   # what a fresh clone would miss
+```
+
+`--tasks-root` and `--home` may be given as `FIRSTMATE_TASKS` and `FIRSTMATE_HOME`. Every answer is one
+JSON object, and a refusal exits non-zero with the reason. `--help` on any command lists its options.
+
+| Group | What it does |
+| --- | --- |
+| `init`, `check` | make the tasks folder; report broken records |
+| `channel` | create, rename, edit, archive, delete (only an empty one, to `.trash/`) |
+| `task` | create, list, show, start, pause, resume, done, cancel, reopen, delete, and their history |
+| `move` | start, backup, apply, fix, verify, commit, rollback, recover |
+| `repo` | list, add (clone), fetch, land (local-only), bundle, leftovers |
+| `worktree` | check, or remove, refusing one that holds unfinished work |
+
+It never talks to Paseo. Creating, stopping and messaging agents and workspaces stays with whoever calls
+it, and the steps that need that say so: `--agents-idle`, `--quiet` and `--mover-stopped` are the caller's
+word that it has been done, and `--runtime` passes in what is running.
+
 ## Settings
 
 **Settings › Plugins › FirstMate** — or the gear in the panel's header, or *FirstMate settings* in ⌘K.

@@ -33,6 +33,7 @@ compile time. This file covers only what is specific to `firstmate`.
 | `server/crew-seen.ts`         | Clears a crewmate's "finished" flag once a later first-mate turn has completed.            |
 | `server/watches.ts`           | The watch runner: the minute timer, runs, the queue, `<firstmate-watch>` notes, `watches.json`. |
 | `server/watch-service.ts`     | The runner wired to Paseo: the kept Paseo handle, delivery to the first mate, the on/off switch. |
+| `bin/fm-tasks`, `bin/fm_tasks/` | The Tasks command, in Python: records, moves, clones and the git safety rules. Nothing in the plugin calls it yet; see *Tasks records have one writer*. |
 | `server/watch-files.ts`       | `watches/`: which files are watches, their `schedule:` line, seeding the built-ins.        |
 | `server/watch-schedule.ts`    | A crontab line → `Schedule`, and whether a local minute matches it. Pure.                  |
 | `server/watch-run.ts`         | One script run: its own process group, a timeout, stdout capped, stderr's tail.           |
@@ -817,6 +818,25 @@ Attachments and card answers are not persisted. A new mate UUID gets a new draft
 
 The pending attachments live beside the draft on `globalThis` (`client/attachments.ts`), bytes and
 all, so a lost connection keeps them; a failed send puts them back unless something new was attached.
+
+## Tasks records have one writer: `fm-tasks`
+
+`channel.md`, `task.json`, `log.md` and `activity.jsonl` are written by `bin/fm-tasks` and nothing else.
+Server code that manages tasks runs the command; it does not write those files or re-implement a rule
+(state derivation, what counts as landed, how a move is undone). `summary.md`, `notes.md` and a task's
+`files/` belong to agents, and are read leniently.
+
+- **Paseo stays outside it.** The command takes facts it cannot know (`--runtime`, `--agents-idle`,
+  `--quiet`, `--mover-stopped`) and never creates or stops anything in Paseo. `task done` and `cancel`
+  remove no worktree; they return the ones the caller may remove.
+- **A move is separate steps with a journal** in `tasks/.moves/`: `start`, then the caller quiets the
+  task, then `backup`, `apply`, `fix`, `commit`. Run `move recover` at plugin start. Every persisted
+  point calls `_checkpoint` (`bin/fm_tasks/moves.py`), and the tests kill the move at each one; a new
+  step needs a checkpoint and its row there.
+- **Nothing is forced.** There is no option to discard uncommitted or unlanded work, or to remove a
+  dirty worktree. A rollback sets the failed folder aside in `.trash/`, never deletes it.
+- **Tests are Python**, apart from `npm test`: `npm run test:tasks`. Temporary folders and throwaway
+  repositories only; the command has no default location, so a test cannot reach a real home.
 
 ## What was left out
 

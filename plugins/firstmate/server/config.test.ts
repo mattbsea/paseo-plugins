@@ -4,7 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { defaultHome, migrateLegacyFiles, readFirstmateConfig, resolveHome, updateFirstmateConfig } from "./config";
+import {
+  defaultHome,
+  migrateLegacyFiles,
+  readFirstmateConfig,
+  resolveHome,
+  resolveTasksRoot,
+  updateFirstmateConfig,
+} from "./config";
 import { legacyPluginDir, pluginDir } from "./data-dir";
 import { FirstmateConfigSchema, writeConfig } from "../shared/fleet";
 
@@ -188,5 +195,36 @@ describe("the first mate's home", () => {
 
     expect(defaultHome()).toBe(join(pluginDir(), "home"));
     expect(await readFile(join(old, "AGENTS.md"), "utf8")).toBe("charter");
+  });
+});
+
+describe("resolveTasksRoot", () => {
+  it("defaults to tasks/ beside the first mate's home", () => {
+    const config = FirstmateConfigSchema.parse({});
+    expect(resolveTasksRoot(config)).toBe(join(paseoHome, "plugin-data", "firstmate", "tasks"));
+    const customHome = FirstmateConfigSchema.parse({ home: "/opt/fm/home" });
+    expect(resolveTasksRoot(customHome)).toBe("/opt/fm/tasks");
+  });
+
+  it("expands ~ and resolves an explicit tasksDir outside the home", () => {
+    const home = process.env.HOME ?? "";
+    expect(resolveTasksRoot(FirstmateConfigSchema.parse({ tasksDir: "~/custom-tasks" }))).toBe(
+      join(home, "custom-tasks"),
+    );
+    expect(resolveTasksRoot(FirstmateConfigSchema.parse({ tasksDir: "/opt/tasks/../fm-tasks" }))).toBe("/opt/fm-tasks");
+  });
+
+  it("refuses relative paths and directories equal to or inside the home", async () => {
+    expect(() => resolveTasksRoot(FirstmateConfigSchema.parse({ tasksDir: "relative/tasks" }))).toThrow(
+      /absolute path/,
+    );
+    const base = join(paseoHome, "plugin-data", "firstmate", "home");
+    expect(() => resolveTasksRoot(FirstmateConfigSchema.parse({ tasksDir: base }))).toThrow(/outside the first mate's home/);
+    expect(() => resolveTasksRoot(FirstmateConfigSchema.parse({ tasksDir: join(base, "tasks") }))).toThrow(
+      /outside the first mate's home/,
+    );
+    await expect(updateFirstmateConfig({ tasksDir: join(base, "tasks") })).rejects.toThrow(
+      /outside the first mate's home/,
+    );
   });
 });

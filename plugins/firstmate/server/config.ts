@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { FirstmateConfigSchema, type FirstmateConfig } from "../shared/fleet";
 import { dataPath, legacyPluginDir, migrateLegacyData } from "./data-dir";
@@ -39,6 +39,32 @@ export function resolveHome(config: FirstmateConfig): string {
     throw new Error(`The first mate's home must be an absolute path, not "${configured}".`);
   }
   return resolve(configured);
+}
+
+/**
+ * Where task channels and folders live: `tasks/` beside the first mate's home
+ * by default, or the path the config names (with `~` expanded). Refused if
+ * relative, or if equal to or inside the home, so tasks never inherit its
+ * `AGENTS.md`.
+ */
+export function resolveTasksRoot(config: FirstmateConfig): string {
+  const home = resolveHome(config);
+  const configured = config.tasksDir.trim();
+  if (configured === "") return join(dirname(home), "tasks");
+  let expanded: string;
+  if (configured === "~") expanded = homedir();
+  else if (configured.startsWith("~/")) expanded = join(homedir(), configured.slice(2));
+  else if (!isAbsolute(configured)) {
+    throw new Error(`The tasks directory must be an absolute path, not "${configured}".`);
+  } else expanded = configured;
+  const tasksRoot = resolve(expanded);
+  const rel = relative(home, tasksRoot);
+  if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) {
+    throw new Error(
+      "The tasks directory must sit outside the first mate's home, so tasks do not inherit its AGENTS.md.",
+    );
+  }
+  return tasksRoot;
 }
 
 /**
@@ -163,8 +189,9 @@ async function applyConfigPatch(patch: FirstmateConfigPatch): Promise<FirstmateC
   const defined = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
   const previous = await readFirstmateConfig();
   const next = FirstmateConfigSchema.parse({ ...previous, ...defined });
-  // Validated before it is saved, so a relative home is refused rather than stored.
+  // Validated before it is saved, so a relative home or bad tasksDir is refused rather than stored.
   const home = resolveHome(next);
+  resolveTasksRoot(next);
   // The board reads the home the config names, and a running first mate keeps
   // writing the one it was launched in; moving it under one would show an
   // empty backlog while the real one carried on out of sight.

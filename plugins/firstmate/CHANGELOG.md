@@ -11,7 +11,8 @@ read before you move.
 
 ### Added
 
-- **`bin/fm-tasks`**, a Python 3 command (standard library only, 3.11) for the coming Tasks feature: channels and tasks kept as folders, moving a task between channels with backup and rollback, one clone per repository with local-only landing and a backup bundle, and refusing to remove unfinished work. **Nothing in the plugin calls it yet**, so the plugin behaves as before. See *Tasks: the command* in `README.md`.
+- **Tasks screens** (Paseo 0.22+): a **Tasks** link in the sidebar beside FirstMate (badge counts Needs you + To review), the task list grouped by channel with title search and channel filtering, new/rename/edit/archive channel modals, a **Tasks directory** setting (defaulting to `tasks/` beside the first mate's home), and a read-only task page over task folders (brief, summary, steps, updates, sibling tasks, and read-only file previews under `files/`). Every channel and task record read/write goes through `bin/fm-tasks`, and polling never creates the tasks folder on disk. Task creation, task agents, live workers, and moving tasks are not built yet; the FirstMate board and first mate are unchanged.
+- **`bin/fm-tasks`**, a Python 3 command (standard library only, 3.11) for the Tasks feature: channels and tasks kept as folders, moving a task between channels with backup and rollback, one clone per repository with local-only landing and a backup bundle, and refusing to remove unfinished work. See *Tasks* in `README.md`.
 
 ## [0.5.0-fork.2]
 

@@ -26,8 +26,10 @@ import { enableAgentTools, readConfig, releaseMate, writeConfig, type FirstmateC
 import { POLL_SECONDS, displaySettings } from "../shared/settings";
 import { FLEET_QUERY_KEY, useFleet } from "./fleet";
 import { agentStatusLabel, modelLabel } from "./format";
+import { hostHasAgentChat } from "./host-chat";
 import { useModeOptions, useModelOptions, withCurrent } from "./models";
 import { OptionPicker } from "./option-picker";
+import { TASKS_QUERY_KEY, useTasks } from "./tasks/query";
 import { errorText } from "./ui";
 import { FONT_SIZE, lineHeightFor } from "./type-scale";
 
@@ -47,6 +49,7 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
   const config = useQuery({ queryKey: CONFIG_QUERY_KEY, queryFn: () => read({}) });
   const current = config.data?.config ?? null;
   const [homeDraft, setHomeDraft] = useState<string | null>(null);
+  const [tasksDraft, setTasksDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const models = useModelOptions();
@@ -76,6 +79,7 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
   function refreshAll(): void {
     void queryClient.invalidateQueries({ queryKey: CONFIG_QUERY_KEY });
     void queryClient.invalidateQueries({ queryKey: FLEET_QUERY_KEY });
+    void queryClient.invalidateQueries({ queryKey: TASKS_QUERY_KEY });
   }
 
   function apply(patch: Partial<FirstmateConfig>, message: string): void {
@@ -84,6 +88,7 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
       .then((result) => {
         queryClient.setQueryData(CONFIG_QUERY_KEY, result);
         void queryClient.invalidateQueries({ queryKey: FLEET_QUERY_KEY });
+        void queryClient.invalidateQueries({ queryKey: TASKS_QUERY_KEY });
         toast.show(message, { variant: "success" });
       })
       .catch((caught: unknown) => toast.error(errorText(caught)))
@@ -194,6 +199,22 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
         </SettingsSection>
       </SettingsGroup>
 
+      {hostHasAgentChat ? (
+        <TasksSettingsGroup
+          pollSeconds={display.status === "ready" ? display.values.pollSeconds : 5}
+          current={current}
+          resolvedTasks={config.data?.resolvedTasks}
+          tasksDraft={tasksDraft}
+          busy={busy}
+          noteStyle={styles.note}
+          onChangeDraft={setTasksDraft}
+          onSave={(value) => {
+            apply({ tasksDir: value }, "Tasks directory saved.");
+            setTasksDraft(null);
+          }}
+        />
+      ) : null}
+
       <SettingsGroup title="Paseo">
         <SettingsSection title="Agent tools">
           <SettingsAction
@@ -243,5 +264,62 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
         </SettingsSection>
       </SettingsGroup>
     </ScrollView>
+  );
+}
+
+function TasksSettingsGroup({
+  pollSeconds,
+  current,
+  resolvedTasks,
+  tasksDraft,
+  busy,
+  noteStyle,
+  onChangeDraft,
+  onSave,
+}: {
+  pollSeconds: number;
+  current: FirstmateConfig | null;
+  resolvedTasks: string | undefined;
+  tasksDraft: string | null;
+  busy: boolean;
+  noteStyle: { color: string; fontSize: number; lineHeight: number };
+  onChangeDraft: (text: string) => void;
+  onSave: (value: string) => void;
+}) {
+  const tasks = useTasks(pollSeconds);
+  if (tasks.data?.supported === false) return null;
+  return (
+    <SettingsGroup title="Tasks">
+      <SettingsSection
+        title="Folder"
+        info={
+          <Text style={noteStyle}>
+            Where task channels and folders live. Kept beside the first mate's home by default so tasks never inherit
+            its AGENTS.md.
+          </Text>
+        }
+      >
+        {current === null ? null : (
+          <SettingsInput
+            key={current.tasksDir}
+            label="Tasks directory"
+            hint={`Empty means ${resolvedTasks ?? "tasks/ beside the first mate's home"}.`}
+            initialValue={current.tasksDir}
+            placeholder={resolvedTasks ?? ""}
+            onChangeText={onChangeDraft}
+            disabled={busy}
+          />
+        )}
+        <SettingsAction
+          label="Save the tasks directory"
+          actionLabel="Save"
+          disabled={busy || tasksDraft === null || tasksDraft.trim() === (current?.tasksDir ?? "")}
+          onPress={() => {
+            if (tasksDraft === null) return;
+            onSave(tasksDraft.trim());
+          }}
+        />
+      </SettingsSection>
+    </SettingsGroup>
   );
 }

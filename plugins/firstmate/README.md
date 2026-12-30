@@ -244,11 +244,19 @@ the home, the backlog, and a folder of its own to remember what it has already r
 `pr-watch`, a new version of FirstMate replaces it; once you have, yours is kept, and the card says when
 FirstMate's has changed. The first mate adds or changes a watch only when you say so.
 
-## Tasks: the command
+## Tasks
 
-`bin/fm-tasks` is the first piece of a Tasks feature: channels holding tasks as real folders, one
-repository list with one clone each, and task work in git worktrees. **The plugin does not use it yet**;
-there is no Tasks screen, and nothing changes for your first mate.
+On Paseo 0.22 or newer, a **Tasks** link sits beside FirstMate in the sidebar with a badge counting
+tasks in **Needs you** and **To review**. Tasks opens a list grouped by channel, with **New channel**,
+rename/edit/archive channel modals, channel filtering (showing the channel's purpose), title search,
+and a read-only task page over each task's folder (`brief.md`, `summary.md`, steps and updates from
+`activity.jsonl`, sibling tasks in the channel, and read-only previews of files under `files/`).
+
+Task creation, task agents, conversations, live workers, and moving tasks are not built yet; the
+existing FirstMate board and first mate behave as before. Polling never creates the tasks directory
+until you turn Tasks on or create a channel.
+
+The plugin reads and writes channel and task records through **`bin/fm-tasks`**:
 
 It needs Python 3.11 or newer and git 2.38 or newer. You say where everything is, every time: there is no
 default location.
@@ -281,6 +289,8 @@ word that it has been done, and `--runtime` passes in what is running.
 
 - **First mate** — which agent it is, and *Release* to forget it (the agent keeps running).
 - **Home directory** — where the first mate lives. It can be moved only while no first mate is aboard.
+- **Tasks directory** — where task channels and folders live (Paseo 0.22+). Empty means `tasks/` beside
+  the first mate's home; paths inside the home are refused so tasks never inherit its `AGENTS.md`.
 - **Crew model and mode** — what every worker runs, unless you tell the first mate otherwise for a
   task. "Let the first mate choose" gives workers its own model.
 - **Agent tools** — Paseo's switch, described above.

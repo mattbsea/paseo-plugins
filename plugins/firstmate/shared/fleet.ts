@@ -242,6 +242,8 @@ export type Fleet = z.infer<typeof FleetSchema>;
 export const FirstmateConfigSchema = z.object({
   /** The first mate's home; empty means `$PASEO_HOME/plugin-data/firstmate/home`. */
   home: z.string().default(""),
+  /** Where task channels and folders live; empty means "<parent of home>/tasks". */
+  tasksDir: z.string().default(""),
   /** The Paseo agent that is the first mate; empty until one is launched or adopted. */
   mateAgentId: z.string().default(""),
   /** `provider/model` the first mate is launched with. */
@@ -262,6 +264,7 @@ export type FirstmateConfig = z.infer<typeof FirstmateConfigSchema>;
  */
 export const FirstmateConfigPatchSchema = z.object({
   home: z.string().optional(),
+  tasksDir: z.string().optional(),
   mateAgentId: z.string().optional(),
   mateProvider: z.string().optional(),
   mateModeId: z.string().optional(),
@@ -273,13 +276,13 @@ export const FirstmateConfigPatchSchema = z.object({
 export const readConfig = defineRpc({
   name: "firstmate.config.read",
   input: z.object({}),
-  output: z.object({ config: FirstmateConfigSchema, resolvedHome: z.string() }),
+  output: z.object({ config: FirstmateConfigSchema, resolvedHome: z.string(), resolvedTasks: z.string() }),
 });
 
 export const writeConfig = defineRpc({
   name: "firstmate.config.write",
   input: FirstmateConfigPatchSchema,
-  output: z.object({ config: FirstmateConfigSchema, resolvedHome: z.string() }),
+  output: z.object({ config: FirstmateConfigSchema, resolvedHome: z.string(), resolvedTasks: z.string() }),
 });
 
 // ---------------------------------------------------------------------------

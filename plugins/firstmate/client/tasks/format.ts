@@ -3,7 +3,7 @@
  */
 import type { PluginTheme } from "@getpaseo/plugin";
 
-import type { Channel, TaskListItem, TaskShownState } from "../../shared/tasks";
+import type { Channel, TaskListItem, TaskShownState, TaskWorker } from "../../shared/tasks";
 
 export const TASKS_SCREEN_ID = "tasks";
 export const GENERAL_CHANNEL_SLUG = "general";
@@ -258,6 +258,62 @@ export function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export interface TaskWorkerDisplay {
+  label: string;
+  color: string;
+  running: boolean;
+  needsPermission: boolean;
+  subtitle: string | null;
+}
+
+export function taskWorkerDisplay(theme: PluginTheme, worker: TaskWorker): TaskWorkerDisplay {
+  const colors = theme.colors;
+  const reportText = worker.report?.text.trim() ?? "";
+  const subtitle =
+    reportText !== "" && reportText !== worker.title.trim()
+      ? reportText
+      : worker.pendingPermissions > 0
+        ? `Waiting on ${worker.pendingPermissions} permission${worker.pendingPermissions === 1 ? "" : "s"}`
+        : null;
+
+  if (worker.pendingPermissions > 0) {
+    return { label: "needs input", color: colors.statusWarning, running: false, needsPermission: true, subtitle };
+  }
+  if (worker.status === "error") {
+    return { label: "failed", color: colors.statusDanger, running: false, needsPermission: false, subtitle };
+  }
+  if (worker.status === "running" || worker.status === "initializing") {
+    return { label: "working", color: colors.accent, running: true, needsPermission: false, subtitle };
+  }
+  switch (worker.report?.state) {
+    case "failed":
+      return { label: "failed", color: colors.statusDanger, running: false, needsPermission: false, subtitle };
+    case "needs-decision":
+      return { label: "needs input", color: colors.statusWarning, running: false, needsPermission: false, subtitle };
+    case "blocked":
+      return { label: "blocked", color: colors.statusWarning, running: false, needsPermission: false, subtitle };
+    case "paused":
+      return { label: "paused", color: colors.foregroundMuted, running: false, needsPermission: false, subtitle };
+    case "done":
+      return { label: "done", color: colors.foregroundMuted, running: false, needsPermission: false, subtitle };
+    case "resolved":
+      return { label: "resolved", color: colors.foregroundMuted, running: false, needsPermission: false, subtitle };
+    case "working":
+      return { label: "idle", color: colors.foregroundMuted, running: false, needsPermission: false, subtitle };
+    default:
+      if (worker.hasReport) {
+        return { label: "done", color: colors.foregroundMuted, running: false, needsPermission: false, subtitle };
+      }
+      if (worker.status === null) {
+        return { label: "recorded", color: colors.foregroundMuted, running: false, needsPermission: false, subtitle };
+      }
+      if (worker.archived || worker.status === "closed") {
+        return { label: "closed", color: colors.foregroundMuted, running: false, needsPermission: false, subtitle };
+      }
+      return { label: "idle", color: colors.foregroundMuted, running: false, needsPermission: false, subtitle };
+  }
 }
 
 export function taskStatusSubtitle(task: TaskListItem): string {

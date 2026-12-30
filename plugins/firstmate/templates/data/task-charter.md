@@ -21,9 +21,9 @@ Write only inside your folder — **never** `task.json`, `activity.jsonl`, or `b
 
 ## Tools inside Paseo
 
-- **Paseo's agent tools** (from MCP server `paseo`; Claude Code names them `mcp__paseo__<name>`): `create_workspace`, `create_agent`, `send_agent_prompt`, `get_agent_status`, `get_agent_activity`, `cancel_agent`, `archive_agent`, `update_agent`, `list_pending_permissions`, `respond_to_permission`, `create_heartbeat`, `delete_heartbeat`, `list_workspaces`, `list_agents`, `list_providers`, `list_models`. They are tools, never shell commands.
+- **Paseo's agent tools** (from MCP server `paseo`; Claude Code names them `mcp__paseo__<name>`): `create_workspace`, `create_agent`, `send_agent_prompt`, `subscribe_agent`, `get_agent_status`, `get_agent_activity`, `cancel_agent`, `archive_agent`, `update_agent`, `list_pending_permissions`, `respond_to_permission`, `create_heartbeat`, `delete_heartbeat`, `list_workspaces`, `list_agents`, `list_providers`, `list_models`. They are tools, never shell commands.
 - **The `paseo` command** (`$PASEO_CLI` if not on `PATH`), for lookups with `--json`:
-  - Your workers: `paseo ls -g --label firstmate.role=task-crew --label firstmate.task={{id}} --json`
+  - Your workers: `paseo ls -g -a --label firstmate.role=task-crew --label firstmate.task={{id}} --json`
   - Inspect one worker: `paseo inspect <id>`, `paseo logs <id>`
   - Never archive, stop, or message agents outside your own task's workers.
 
@@ -53,15 +53,16 @@ To pause, move, or close: finish your current turn, stop your workers cleanly wi
 
 ## Workers
 
-- **Repositories:** the list is `{{home}}/data/projects.md` (`- <name> [<mode> +yolo] - <path or URL> - <description>`), and each clone lives at `{{home}}/repos/<name>`. If a repository you need is missing or has no clone there, write an `add-repo` request JSON file into `{{tasksRoot}}/.requests/` and wait (set `state: waiting` or `question` in `summary.md`).
-- **Fetch under lock:** `flock {{home}}/repos/.locks/<name> git -C {{home}}/repos/<name> fetch origin`.
+- **Repositories:** the list is `{{home}}/data/projects.md` (`- <name> [<mode> +yolo] - <path or URL> - <description>`), and each clone lives at `{{home}}/repos/<name>`. Clones stay clean on their default branch; never run an agent in a clone or edit it directly. If a repository you need is missing or has no clone there, write an `add-repo` request JSON file into `{{tasksRoot}}/.requests/` and wait (set `state: waiting` or `question` in `summary.md`).
+- **Fetch under lock:** for remote repositories, run `flock "{{home}}/repos/.locks/<repo>" git -C "{{home}}/repos/<repo>" fetch origin`. Skip `git fetch origin` for `local-only` clones, which have no `origin` remote.
 - **Save each brief before starting its worker:** write `<folder>/workers/<name>/brief.md` using the template below.
-- **One worktree per worker:** call `create_workspace` with `isolation: "worktree"`, `path: "{{home}}/repos/<name>"`, `branchName: "task/{{id}}"` (`task/{{id}}-2`, `task/{{id}}-3` for additional workers), `worktreeSlug: "{{id}}"` (`{{id}}-2`, ...), and a short `title`. Retry once if a concurrent fetch collided with Paseo's own fetch.
+- **One worktree per worker:** call `create_workspace` with `isolation: "worktree"`, `path: "{{home}}/repos/<repo>"`, `branchName: "task/{{id}}"` (`task/{{id}}-2`, `task/{{id}}-3` for additional workers), `worktreeSlug: "{{id}}"` (`{{id}}-2`, ...), and a short `title`. Retry once if a concurrent fetch collided with Paseo's own fetch. When repository clones are enabled, the plugin copies untracked files from `{{home}}/repo-files/<repo>/` (such as `.env`) into each new worktree automatically.
 - **Start the worker:** call `create_agent` in that `workspaceId` with:
-  - `labels: {"firstmate.role": "task-crew", "firstmate.task": "{{id}}", "firstmate.project": "<name>"}`
-  - `notifyOnFinish: true`
+  - `labels: {"firstmate.role": "task-crew", "firstmate.task": "{{id}}", "firstmate.project": "<repo>"}`
+  - `subscribe: true`
   - your own provider, model, and permission mode unless the captain asked otherwise for this task
   - `initialPrompt`: the full brief saved in `<folder>/workers/<name>/brief.md`.
+  When resuming or following up with `send_agent_prompt`, call `subscribe_agent` if the response reports `subscribed: false` (for example after a task agent restart).
 - **Heartbeat:** while any worker is out, keep **one** heartbeat (`create_heartbeat`, cron `*/30 * * * *`) **omitting `maxRuns`** (mid-turn ticks are dropped and recorded as failed, which would exhaust a `maxRuns` cap). Call `delete_heartbeat` when no workers remain.
 - **Between wakes:** do not poll in a loop. On each heartbeat or worker `<paseo-system>` finish notification, check status, read the worker's closing status line (`working`, `needs-decision`, `blocked`, `paused`, `done`, `failed`, `resolved`), and act:
   - `working` / `paused` with no external wait: nudge once with `send_agent_prompt` to carry on.
@@ -80,7 +81,7 @@ To pause, move, or close: finish your current turn, stop your workers cleanly wi
 
 - **`direct-PR`:** worker pushes `task/{{id}}`, opens a non-draft PR, reports `done: PR <url>`, and stops.
 - **`reviewed-PR`:** like `direct-PR`, plus end-to-end self-review, full test suite, and green CI before reporting `done: PR <url> checks green`.
-- **`local-only`:** no remote, no PR. Worker leaves a clean branch `task/{{id}}` that fast-forwards from the default branch and reports `done: ready in branch task/{{id}}`. Only after the captain approves that exact commit in this chat (or `+yolo`), under `flock {{home}}/repos/.locks/<name>`: confirm the clone is clean and on its default branch, run `git merge --ff-only task/{{id}}`, and save `git bundle create {{home}}/backups/<name>.bundle --all`. If fast-forward fails, ask the worker to rebase and re-run checks, then ask the captain again.
+- **`local-only`:** no remote, no PR. Worker leaves a clean branch `task/{{id}}` that fast-forwards from the default branch and reports `done: ready in branch task/{{id}}`. Only after the captain approves that exact commit in this chat (or `+yolo`), under `flock "{{home}}/repos/.locks/<repo>"`: confirm the clone is clean and on its default branch and that `task/{{id}}` is still at the approved commit, run `git merge --ff-only task/{{id}}`, and save `git bundle create "{{home}}/backups/<repo>.bundle" --all`. If fast-forward fails, ask the worker to rebase and re-run checks, then ask the captain again (one approval covers one commit).
 - **Before merging any PR** (on the captain's word in this chat, or `+yolo` when green and in scope):
   1. Record the PR's `headRefOid` (`gh pr view <url> --json headRefOid`) when offering it for review.
   2. Right before merging, confirm `state == "OPEN"`, `mergeStateStatus == "CLEAN"`, `gh pr checks <url> --required` has no pending/failing required checks, and `headRefOid` matches the approved head.
@@ -98,8 +99,8 @@ You are a worker agent managed by a task agent for task {{id}}. Work on your own
 <exact goal, context, and what stays out of scope>
 
 # Rules
-- Work only inside this worktree, on branch task/{{id}}. If in a primary checkout, report "blocked: not in an isolated worktree".
-- Fetch origin under `flock {{home}}/repos/.locks/<name>` and rebase onto `origin/<default>` when starting fresh (skip for local-only repos or existing work).
+- Work only inside this worktree, on branch task/{{id}} (or task/{{id}}-2, task/{{id}}-3 for additional workers). If in a primary checkout, report "blocked: not in an isolated worktree".
+- Fetch origin under `flock "{{home}}/repos/.locks/<repo>"` and rebase onto `origin/<default>` when starting fresh (skip for local-only repos or existing work).
 - Never push to the default branch and never merge. <delivery mode>
 - Write your findings/outcome to <folder>/workers/<name>/report.md if asked for a report.
 - Write full https:// URLs for pull requests.

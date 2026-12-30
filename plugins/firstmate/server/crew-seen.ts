@@ -1,26 +1,28 @@
 /**
- * Moves a finished crewmate out of Paseo's "Ready to review" once the first
- * mate has been told it finished.
+ * Moves a finished crewmate or task worker out of Paseo's "Ready to review"
+ * once the parent agent that supervises it has been told it finished.
  *
  * Paseo's sidebar files a workspace under "Ready to review" while one of its
  * agents has `requiresAttention` set, which the daemon does when a turn goes
  * from running to idle (`attentionReason: "finished"`), and under "Done" once
  * nothing is left to see. The app clears the flag when you look at the agent.
- * A crewmate is looked at by the first mate, not the captain: Paseo sends the
- * first mate a `<paseo-system>` note when the crewmate finishes, so a crewmate
- * whose finish is older than the start of a first-mate turn that completed has
- * been read, and its flag is cleared the way opening it in the app would.
+ * A crewmate is looked at by the first mate, and a task worker (`task-crew`)
+ * is looked at by its parent task agent (`task`): Paseo sends the parent a
+ * `<paseo-system>` note when the child finishes, so a child whose finish is
+ * older than the start of a parent turn that completed has been read, and its
+ * flag is cleared the way opening it in the app would.
  *
  * The note itself cannot be the signal: the daemon keeps every
  * `<paseo-system>` message out of the timeline (`isSystemInjectedEnvelope` in
  * Paseo's agent manager), so no hook or timeline read ever sees one. The time
- * the crewmate finished (`attentionTimestamp`) is the one trace the note leaves.
+ * the child finished (`attentionTimestamp`) is the one trace the note leaves.
  *
- * Only a crewmate (`firstmate.role=crew`) the first mate created — so the note
- * went to it — whose flag still says "finished" and that has no pending
- * permission is cleared. A permission or an error is the captain's to see:
- * those still show as "Needs input" and "Failed", which Paseo ranks above the
- * flag anyway.
+ * Only a child matching the expected role (`firstmate.role=crew` for the first
+ * mate, `firstmate.role=task-crew` for a `firstmate.role=task` agent) created
+ * by that parent — so the note went to it — whose flag still says "finished"
+ * and that has no pending permission is cleared. A permission or an error is
+ * the captain's to see: those still show as "Needs input" and "Failed", which
+ * Paseo ranks above the flag anyway.
  *
  * The SDK has no call for clearing attention, so it goes over the plugin's own
  * channel (`daemon-session.ts`), as `markMateSeen` does — Paseo's internal
@@ -31,21 +33,27 @@ import type { PluginLifecycleRegistration } from "@getpaseo/plugin/server";
 
 import { CREW_LABELS, type FirstmateConfig } from "../shared/fleet";
 import { sendSessionRequest } from "./daemon-session";
-import { listAgents } from "./fleet";
+import { fetchLiveAgent, listAgents } from "./fleet";
 import type { PaseoAgent, PaseoApi } from "./host-types";
 
 /** The label Paseo puts on an agent created through its MCP tools, naming the agent that created it. */
 const PARENT_AGENT_ID_LABEL = "paseo.parent-agent-id";
+const MAX_CACHED_ROLES = 2000;
 
 /**
- * Whether clearing this agent's flag hides nothing but a finish that `mateId`
+ * Whether clearing this agent's flag hides nothing but a finish that `parentId`
  * was told about before `readSince`.
  */
-export function isClearableCrew(agent: PaseoAgent, mateId: string, readSince: Date): boolean {
+export function isClearableCrew(
+  agent: PaseoAgent,
+  parentId: string,
+  readSince: Date,
+  childRole: string = CREW_LABELS.crewRole,
+): boolean {
   const finishedAt = Date.parse(agent.attentionTimestamp ?? "");
   return (
-    agent.labels[CREW_LABELS.role] === CREW_LABELS.crewRole &&
-    agent.labels[PARENT_AGENT_ID_LABEL] === mateId &&
+    agent.labels[CREW_LABELS.role] === childRole &&
+    agent.labels[PARENT_AGENT_ID_LABEL] === parentId &&
     agent.requiresAttention === true &&
     agent.attentionReason === "finished" &&
     finishedAt <= readSince.getTime() &&
@@ -62,33 +70,35 @@ async function clearOverChannel(agentId: string): Promise<void> {
 }
 
 /**
- * Clears each crewmate of `mateId` with only a finish from before `readSince`
- * on it, and returns the ones cleared. Never throws.
+ * Clears each child matching `childRole` created by `parentId` with only a
+ * finish from before `readSince` on it, and returns the ones cleared. Never
+ * throws.
  */
 export async function markCrewSeen(
   paseo: PaseoApi,
-  mateId: string,
+  parentId: string,
   readSince: Date,
   clear: ClearAttention = clearOverChannel,
+  childRole: string = CREW_LABELS.crewRole,
 ): Promise<string[]> {
   let crew: PaseoAgent[];
   try {
     crew = await listAgents(paseo, {
-      labels: { [CREW_LABELS.role]: CREW_LABELS.crewRole, [PARENT_AGENT_ID_LABEL]: mateId },
+      labels: { [CREW_LABELS.role]: childRole, [PARENT_AGENT_ID_LABEL]: parentId },
     });
   } catch (error) {
-    console.error("[firstmate] could not list the crew to mark as seen:", error);
+    console.error(`[firstmate] could not list ${childRole} children of ${parentId} to mark as seen:`, error);
     return [];
   }
   const results = await Promise.all(
     crew
-      .filter((agent) => isClearableCrew(agent, mateId, readSince))
+      .filter((agent) => isClearableCrew(agent, parentId, readSince, childRole))
       .map(async function markOne(agent): Promise<string | null> {
         try {
           await clear(agent.id);
           return agent.id;
         } catch (error) {
-          console.error(`[firstmate] could not mark crewmate ${agent.id} as seen:`, error);
+          console.error(`[firstmate] could not mark ${childRole} agent ${agent.id} as seen:`, error);
           return null;
         }
       }),
@@ -97,9 +107,11 @@ export async function markCrewSeen(
 }
 
 /**
- * On each completed first-mate turn, clears the crewmates that finished before
- * it started. A turn that started before the plugin loaded is skipped; the next
- * one catches up, as does the next completed turn after a cancelled or failed one.
+ * On each completed first-mate turn, clears the `crew` children that finished
+ * before it started; on each completed `task` agent turn, clears its
+ * `task-crew` children that finished before it started. A turn that started
+ * before the plugin loaded is skipped; the next one catches up, as does the
+ * next completed turn after a cancelled or failed one.
  */
 export function registerCrewSeen(
   server: PluginLifecycleRegistration,
@@ -108,6 +120,50 @@ export function registerCrewSeen(
   now: () => Date = () => new Date(),
 ): () => void {
   const startedAt = new Map<string, Date>();
+  const knownRoles = new Map<string, string>();
+
+  function rememberRole(agentId: string, role: string): void {
+    if (knownRoles.size >= MAX_CACHED_ROLES) {
+      const oldest = knownRoles.keys().next().value;
+      if (oldest !== undefined) knownRoles.delete(oldest);
+    }
+    knownRoles.set(agentId, role);
+  }
+
+  // Paseo 0.22.4 omits `labels` on lifecycle hook `event.agent`, so fall back to fetching the agent.
+  async function resolveRole(
+    paseo: PaseoApi,
+    eventAgent: { id: string; labels?: Readonly<Record<string, string>> },
+  ): Promise<string | null> {
+    const inlineRole = eventAgent.labels?.[CREW_LABELS.role];
+    if (typeof inlineRole === "string" && inlineRole !== "") {
+      rememberRole(eventAgent.id, inlineRole);
+      return inlineRole;
+    }
+    const cached = knownRoles.get(eventAgent.id);
+    if (cached !== undefined) return cached;
+    if (typeof paseo.agents.ref === "function") {
+      try {
+        const found = await fetchLiveAgent(paseo, eventAgent.id);
+        const role = found?.labels[CREW_LABELS.role] ?? null;
+        if (role !== null && role !== "") rememberRole(eventAgent.id, role);
+        return role;
+      } catch {
+        return null;
+      }
+    }
+    try {
+      const taskAgents = await listAgents(paseo, { labels: { [CREW_LABELS.role]: CREW_LABELS.taskRole } });
+      if (taskAgents.some((agent) => agent.id === eventAgent.id)) {
+        rememberRole(eventAgent.id, CREW_LABELS.taskRole);
+        return CREW_LABELS.taskRole;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
   const unregisterStart = server.addHook("agent.turn.before", async (event) => {
     startedAt.set(event.agent.id, now());
   });
@@ -117,13 +173,21 @@ export function registerCrewSeen(
     if (event.outcome.kind !== "completed" || readSince === undefined) return;
     try {
       const mateId = (await readConfig()).mateAgentId.trim();
-      if (mateId !== event.agent.id) return;
-      const cleared = await markCrewSeen(paseo, mateId, readSince, clear);
+      if (mateId !== "" && mateId === event.agent.id) {
+        const cleared = await markCrewSeen(paseo, mateId, readSince, clear, CREW_LABELS.crewRole);
+        if (cleared.length > 0) {
+          console.log(`[firstmate] cleared ${cleared.length} crewmates the first mate has read about`);
+        }
+        return;
+      }
+      const role = await resolveRole(paseo, event.agent as { id: string; labels?: Readonly<Record<string, string>> });
+      if (role !== CREW_LABELS.taskRole) return;
+      const cleared = await markCrewSeen(paseo, event.agent.id, readSince, clear, CREW_LABELS.taskCrewRole);
       if (cleared.length > 0) {
-        console.log(`[firstmate] cleared ${cleared.length} crewmates the first mate has read about`);
+        console.log(`[firstmate] cleared ${cleared.length} task workers task agent ${event.agent.id} has read about`);
       }
     } catch (error) {
-      console.error("[firstmate] could not mark the crew the first mate read about as seen:", error);
+      console.error("[firstmate] could not mark finished children as seen:", error);
     }
   });
   return () => {

@@ -197,4 +197,133 @@ describe("registerCrewSeen", () => {
     unregister();
     expect(handlers.size).toBe(0);
   });
+
+  it("clears task-crew children of a task agent when its turn completes (with and without agents.ref)", async () => {
+    const TASK = "task-agent-1";
+    const OTHER_TASK = "task-agent-2";
+    const taskAgent = agent({
+      id: TASK,
+      labels: { [CREW_LABELS.role]: CREW_LABELS.taskRole, [CREW_LABELS.task]: "demo-a1b2" },
+      requiresAttention: false,
+      attentionReason: null,
+      attentionTimestamp: null,
+    });
+    const workerClear = agent({
+      id: "worker-clear",
+      labels: {
+        [CREW_LABELS.role]: CREW_LABELS.taskCrewRole,
+        [CREW_LABELS.task]: "demo-a1b2",
+        "paseo.parent-agent-id": TASK,
+      },
+    });
+    const workerPerm = agent({
+      id: "worker-perm",
+      labels: {
+        [CREW_LABELS.role]: CREW_LABELS.taskCrewRole,
+        [CREW_LABELS.task]: "demo-a1b2",
+        "paseo.parent-agent-id": TASK,
+      },
+      pendingPermissions: [{ id: "p1" }] as PaseoAgent["pendingPermissions"],
+    });
+    const workerLater = agent({
+      id: "worker-later",
+      labels: {
+        [CREW_LABELS.role]: CREW_LABELS.taskCrewRole,
+        [CREW_LABELS.task]: "demo-a1b2",
+        "paseo.parent-agent-id": TASK,
+      },
+      attentionTimestamp: "2026-09-25T02:00:00.000Z",
+    });
+    const workerRunning = agent({
+      id: "worker-running",
+      status: "running",
+      labels: {
+        [CREW_LABELS.role]: CREW_LABELS.taskCrewRole,
+        [CREW_LABELS.task]: "demo-a1b2",
+        "paseo.parent-agent-id": TASK,
+      },
+    });
+    const workerError = agent({
+      id: "worker-error",
+      status: "error",
+      labels: {
+        [CREW_LABELS.role]: CREW_LABELS.taskCrewRole,
+        [CREW_LABELS.task]: "demo-a1b2",
+        "paseo.parent-agent-id": TASK,
+      },
+    });
+    const workerOtherTask = agent({
+      id: "worker-other-task",
+      labels: {
+        [CREW_LABELS.role]: CREW_LABELS.taskCrewRole,
+        [CREW_LABELS.task]: "other-b2c3",
+        "paseo.parent-agent-id": OTHER_TASK,
+      },
+    });
+    const mateCrew = agent({ id: "mate-crew" });
+
+    const allAgents = [
+      taskAgent,
+      workerClear,
+      workerPerm,
+      workerLater,
+      workerRunning,
+      workerError,
+      workerOtherTask,
+      mateCrew,
+    ];
+
+    // Variant 1: list-only fakePaseo (no agents.ref)
+    const listOnly = setup(allAgents);
+    await listOnly.start(TASK, LATER);
+    await listOnly.end(TASK, "canceled");
+    expect(listOnly.clear).not.toHaveBeenCalled();
+
+    await listOnly.start(TASK, LATER);
+    await listOnly.end(TASK, "failed");
+    expect(listOnly.clear).not.toHaveBeenCalled();
+
+    await listOnly.start(TASK, LATER);
+    await listOnly.end(TASK, "completed");
+    expect(listOnly.clear.mock.calls.map((call) => call[0])).toEqual(["worker-clear"]);
+    expect(listOnly.log).toHaveBeenCalledWith(
+      `[firstmate] cleared 1 task workers task agent ${TASK} has read about`,
+    );
+
+    // Variant 2: Paseo 0.22.4 shape where agents.ref exists and hook event.agent omits labels.
+    const handlers = new Map<string, Handler>();
+    const server = {
+      addHook(name: string, registered: Handler) {
+        handlers.set(name, registered);
+        return () => handlers.delete(name);
+      },
+    };
+    const clear2 = vi.fn<(agentId: string) => Promise<void>>(async () => {});
+    const paseoWithRef = {
+      agents: {
+        ...fakePaseo(allAgents).agents,
+        ref(id: string) {
+          return {
+            async refresh() {
+              const found = allAgents.find((a) => a.id === id);
+              if (!found) throw new Error(`Agent not found: ${id}`);
+              return { agent: found };
+            },
+          };
+        },
+      },
+    } as unknown as PaseoApi;
+    registerCrewSeen(
+      server as unknown as Parameters<typeof registerCrewSeen>[0],
+      async () => ({ mateAgentId: MATE }) as FirstmateConfig,
+      clear2,
+      () => LATER,
+    );
+    await handlers.get("agent.turn.before")!({ agent: { id: TASK } }, { paseo: paseoWithRef });
+    await handlers.get("agent.turn.after")!(
+      { agent: { id: TASK }, outcome: { kind: "completed" } },
+      { paseo: paseoWithRef },
+    );
+    expect(clear2.mock.calls.map((call) => call[0])).toEqual(["worker-clear"]);
+  });
 });

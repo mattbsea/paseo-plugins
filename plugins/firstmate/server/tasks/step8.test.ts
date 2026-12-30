@@ -484,11 +484,11 @@ describe(".requests/ queue processor", () => {
     const mate = makeAgent({ id: "mate-1", status: "running", labels: { [CREW_LABELS.role]: CREW_LABELS.mateRole } });
     const liveTaskAgent = makeAgent({
       id: "task-live",
-      labels: { [CREW_LABELS.role]: CREW_LABELS.taskAgentRole, [CREW_LABELS.task]: liveTaskId },
+      labels: { [CREW_LABELS.role]: CREW_LABELS.taskRole, [CREW_LABELS.task]: liveTaskId },
     });
     const spoofedTaskAgent = makeAgent({
       id: "task-spoof",
-      labels: { [CREW_LABELS.role]: CREW_LABELS.taskAgentRole, [CREW_LABELS.task]: "nonexistent-ab12" },
+      labels: { [CREW_LABELS.role]: CREW_LABELS.taskRole, [CREW_LABELS.task]: "nonexistent-ab12" },
     });
     const crewAgent = makeAgent({ id: "crew-1", labels: { [CREW_LABELS.role]: CREW_LABELS.crewRole } });
     const taskCrewAgent = makeAgent({ id: "task-crew-1", labels: { [CREW_LABELS.role]: CREW_LABELS.taskCrewRole } });
@@ -601,8 +601,8 @@ describe("channel notes.md, charter block, and activity filter", () => {
     await runFmTasks(tasksRoot, ["task", "opened", taskId]);
 
     const tracker = new TaskActivityTracker();
-    tracker.rememberAgent("a-task", { [CREW_LABELS.role]: CREW_LABELS.taskAgentRole, [CREW_LABELS.task]: taskId });
-    const fake = makeFakePaseo([makeAgent({ id: "a-task", labels: { [CREW_LABELS.role]: CREW_LABELS.taskAgentRole, [CREW_LABELS.task]: taskId } })]);
+    tracker.rememberAgent("a-task", { [CREW_LABELS.role]: CREW_LABELS.taskRole, [CREW_LABELS.task]: taskId });
+    const fake = makeFakePaseo([makeAgent({ id: "a-task", labels: { [CREW_LABELS.role]: CREW_LABELS.taskRole, [CREW_LABELS.task]: taskId } })]);
     await tracker.recordTurnAfter({
       paseo: fake.paseo,
       tasksRoot,

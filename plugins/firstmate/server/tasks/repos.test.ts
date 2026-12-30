@@ -153,7 +153,7 @@ describe("useRepoClones setting and gating", () => {
     expect(config.useRepoClones).toBe(false);
 
     const home = await makeTemp("fm-home-off-");
-    await prepareHome(home, config);
+    await prepareHome(home, config, { tasksSupported: false });
     expect(await exists(join(home, "repos"))).toBe(false);
     expect(await exists(join(home, "repo-files"))).toBe(false);
     expect(await exists(join(home, "backups"))).toBe(false);
@@ -205,7 +205,7 @@ describe("useRepoClones setting and gating", () => {
     const offConfig = FirstmateConfigSchema.parse({ useRepoClones: false });
     const onConfig = FirstmateConfigSchema.parse({ useRepoClones: true });
 
-    await prepareHome(home, onConfig);
+    await prepareHome(home, onConfig, { tasksSupported: false });
     expect(await exists(join(home, "repos"))).toBe(true);
     expect(await exists(join(home, "repo-files"))).toBe(true);
     expect(await exists(join(home, "backups"))).toBe(true);
@@ -215,7 +215,7 @@ describe("useRepoClones setting and gating", () => {
     expect(onAgents).toContain(await fmTasksPath());
     expect(onAgents).not.toMatch(/\{\{[a-zA-Z]+\}\}/);
 
-    await prepareHome(home, offConfig);
+    await prepareHome(home, offConfig, { tasksSupported: false });
     expect(await readFile(join(home, "AGENTS.md"), "utf8")).toBe(
       await renderCharter({ home, crewProvider: "", crewModeId: "", useRepoClones: false }),
     );
@@ -373,7 +373,7 @@ describe("end-to-end repository clones and two tasks landing into one repo", { t
     const source = await initSourceRepo(root);
     await updateFirstmateConfig({ home, useRepoClones: true });
     const config: FirstmateConfig = await readFirstmateConfig();
-    await prepareHome(home, config);
+    await prepareHome(home, config, { tasksSupported: false });
     await writeFile(join(home, "data", "projects.md"), `# Projects\n\n- garden [local-only] - ${source}\n`, "utf8");
 
     const listedBefore = await listRepos(readFirstmateConfig);

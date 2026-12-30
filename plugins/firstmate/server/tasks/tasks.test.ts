@@ -107,6 +107,8 @@ describe("loadTasksOverview & channels", () => {
       needsUser: 0,
       brokenChannels: [],
       brokenTasks: [],
+      suggestions: [],
+      scheduled: [],
     });
     expect(existsSync(tasksRoot)).toBe(false);
   });

@@ -1,20 +1,23 @@
 /**
  * RPC contracts and record shapes for FirstMate Tasks (channels, tasks, live
- * task pages, repository clones under `<home>/repos/`, local-only landing under
- * a lock with a backup bundle, leftover inspection, and worktree safety checks).
+ * task pages, task workers, suggestions, recurring task watches, repository
+ * clones under `<home>/repos/`, local-only landing under a lock with a backup
+ * bundle, leftover inspection, and worktree safety checks).
  *
  * Every channel, task, and repository record is read and written by
  * `bin/fm-tasks` on the daemon; the app never writes files or re-implements
- * state derivation. Repository operations are gated behind `useRepoClones`.
+ * state derivation. Repository RPCs are gated behind `useRepoClones`.
  */
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
-import { AgentStatusSchema, CrewReportSchema } from "./fleet";
+import { AgentStatusSchema, CrewReportSchema, SuggestionSchema } from "./fleet";
 
 /** The Tasks screen's id: the client registers it, and a notification opens it. */
 export const TASKS_SCREEN_ID = "tasks";
 
+/** A channel's folder name. */
+export const CHANNEL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 export const TASK_LIFECYCLES = ["queued", "starting", "open", "paused", "moving", "done", "cancelled"] as const;
 export const TaskLifecycleSchema = z.enum(TASK_LIFECYCLES);
 export type TaskLifecycle = z.infer<typeof TaskLifecycleSchema>;
@@ -143,6 +146,31 @@ export const TaskFileEntrySchema = z.object({
 });
 export type TaskFileEntry = z.infer<typeof TaskFileEntrySchema>;
 
+/**
+ * A recurring task watch: a script in `<home>/watches/` whose header says which channel its tasks go
+ * to. The script files them through `.requests/`; the list shows it under **Scheduled**.
+ */
+export const ScheduledTaskSchema = z.object({
+  /** The script's file name, which `firstmate.watch.toggle` takes. */
+  name: z.string(),
+  title: z.string(),
+  channel: z.string(),
+  /** The crontab line as written, or null when the header has none. */
+  schedule: z.string().nullable(),
+  enabled: z.boolean(),
+  /** When it next runs if it is on; null when it cannot run. */
+  nextRunAt: z.string().nullable(),
+  lastRunAt: z.string().nullable(),
+  /** Why it cannot run, or null. */
+  invalid: z.string().nullable(),
+  /** Why its last run, or the last task it asked for, failed; null otherwise. */
+  problem: z.string().nullable(),
+  /** The task it filed last, while that is still open. */
+  openTaskId: z.string().nullable(),
+  openTaskState: TaskShownStateSchema.nullable(),
+});
+export type ScheduledTask = z.infer<typeof ScheduledTaskSchema>;
+
 export const TasksOverviewSchema = z.object({
   supported: z.boolean(),
   initialized: z.boolean(),
@@ -154,6 +182,9 @@ export const TasksOverviewSchema = z.object({
   brokenTasks: z.array(BrokenTaskSchema),
   /** Why task pull requests are not being watched, or null. */
   prWatchWarning: z.string().nullable().optional(),
+  /** The same `data/suggestions.md` entries the board shows. */
+  suggestions: z.array(SuggestionSchema),
+  scheduled: z.array(ScheduledTaskSchema),
 });
 export type TasksOverview = z.infer<typeof TasksOverviewSchema>;
 

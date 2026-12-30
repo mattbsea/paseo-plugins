@@ -30,6 +30,9 @@
  *     FIRSTMATE_WATCH_NAME   the script's file name
  *     FIRSTMATE_WATCH_STATE  a directory of its own to remember what it last saw, kept across runs:
  *                            $PASEO_HOME/plugin-data/firstmate/watch-state/<name>/
+ *     FIRSTMATE_TASKS        the tasks folder, and
+ *     FIRSTMATE_TASKS_REQUESTS  its `.requests/`, where a recurring task watch files its task;
+ *                            both only on a Paseo that has Tasks
  *
  * What the board shows of each watch and the queue itself are kept in
  * `$PASEO_HOME/plugin-data/firstmate/watches.json`, so a plugin reload neither loses an output a
@@ -40,6 +43,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import type { WatchResult, WatchSummary } from "../shared/fleet";
+import type { ScheduledTask } from "../shared/tasks";
 import { serialized } from "./serialize";
 import { TEMPLATES, message } from "./templates";
 import {
@@ -52,7 +56,7 @@ import {
   type WatchFile,
 } from "./watch-files";
 import { runWatchScript, type RunResult } from "./watch-run";
-import { isDue } from "./watch-schedule";
+import { isDue, nextRun } from "./watch-schedule";
 
 export const WATCH_TIMEOUT_MS = 2 * 60 * 1000;
 /** The most of one run's output sent to the first mate. */
@@ -133,11 +137,19 @@ export interface WatchRunnerOptions {
   stateFile: string;
   /** Where each script's `FIRSTMATE_WATCH_STATE` directory goes. */
   scriptStateRoot: string;
+  /** The tasks folder, or null when this Paseo has no Tasks or the setting cannot be used. */
+  tasksRoot?: () => Promise<string | null>;
   now?: () => Date;
   run?: typeof runWatchScript;
   timeoutMs?: number;
   env?: NodeJS.ProcessEnv;
 }
+
+/** A recurring task watch as the Tasks list needs it; the open task is added by the caller. */
+export type RecurringWatch = Pick<
+  ScheduledTask,
+  "name" | "title" | "channel" | "schedule" | "enabled" | "nextRunAt" | "lastRunAt" | "invalid" | "problem"
+>;
 
 const BLANK: WatchRecord = {
   lastRunAt: null,
@@ -334,19 +346,21 @@ export class WatchRunner {
         tasksRoot !== null &&
         this.options.deliverTask !== undefined &&
         (await prWatchReadsTasks(home));
-      const env: NodeJS.ProcessEnv = {
-        ...(this.options.env ?? process.env),
-        FIRSTMATE_HOME: home,
-        FIRSTMATE_BACKLOG: join(home, "data", "backlog.md"),
-        FIRSTMATE_WATCH_NAME: watch.name,
-        FIRSTMATE_WATCH_STATE: stateDirectory,
-      };
-      // Never the daemon's own, which would name a folder this home does not use.
-      delete env.FIRSTMATE_TASKS;
-      if (tasksRoot !== null) env.FIRSTMATE_TASKS = tasksRoot;
+      // Set by the plugin alone: a value inherited from the daemon's own environment is taken out.
+      const { FIRSTMATE_TASKS: _tasks, FIRSTMATE_TASKS_REQUESTS: _requests, ...inherited } =
+        this.options.env ?? process.env;
       const result = await this.run(watch.path, {
         cwd: home,
-        env,
+        env: {
+          ...inherited,
+          FIRSTMATE_HOME: home,
+          FIRSTMATE_BACKLOG: join(home, "data", "backlog.md"),
+          FIRSTMATE_WATCH_NAME: watch.name,
+          FIRSTMATE_WATCH_STATE: stateDirectory,
+          ...(tasksRoot === null
+            ? {}
+            : { FIRSTMATE_TASKS: tasksRoot, FIRSTMATE_TASKS_REQUESTS: join(tasksRoot, ".requests") }),
+        },
         timeoutMs: this.timeoutMs,
         // Bytes, a little over the characters sent, so the marker can say something was cut.
         maxOutputBytes: split ? MAX_SPLIT_OUTPUT_BYTES : MAX_OUTPUT_CHARS * 4,
@@ -558,6 +572,33 @@ export class WatchRunner {
         builtIn: BUILT_IN_WATCHES.some((builtIn) => builtIn.name === watch.name),
         outdated: builtIns.get(watch.name)?.outdated ?? false,
       };
+    });
+  }
+
+  /** The watches whose header marks them as recurring tasks, by name. */
+  async recurring(): Promise<RecurringWatch[]> {
+    const home = await this.options.home();
+    if (home === null) return [];
+    const [watches, disabled, state] = await Promise.all([listWatches(home), this.options.disabled(), this.load()]);
+    const off = new Set(disabled);
+    const now = this.now();
+    return watches.flatMap((watch) => {
+      if (watch.task === null) return [];
+      const record = state.watches[watch.name] ?? BLANK;
+      const next = watch.schedule === null ? null : nextRun(watch.schedule, now);
+      return [
+        {
+          name: watch.name,
+          title: watch.task.title ?? watch.name,
+          channel: watch.task.channel,
+          schedule: watch.scheduleText,
+          enabled: !off.has(watch.name),
+          nextRunAt: next === null ? null : stamp(next),
+          lastRunAt: record.lastRunAt,
+          invalid: watch.invalid,
+          problem: record.failing ? record.lastError : null,
+        },
+      ];
     });
   }
 

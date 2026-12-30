@@ -13,7 +13,7 @@ import { randomUUID } from "node:crypto";
 import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, relative } from "node:path";
 
-import { CREW_LABELS, type CrewReportSummary, type FirstmateConfig } from "../../shared/fleet";
+import { CREW_LABELS, type CrewReportSummary, type FirstmateConfig, type Suggestion } from "../../shared/fleet";
 import {
   BrokenChannelSchema,
   BrokenTaskSchema,
@@ -35,6 +35,7 @@ import {
   showTask as showTaskRpc,
   startTask as startTaskRpc,
   type Channel,
+  type ScheduledTask,
   type TaskDetail,
   type TaskFileEntry,
   type TaskListItem,
@@ -50,9 +51,11 @@ import { parseCrewReport } from "../crew-report";
 import { cleanRelative, readTextFile, resolveInHome } from "../files";
 import { pluginDir } from "../data-dir";
 import { ReportCache, fetchLiveAgent, listAgents } from "../fleet";
+import { isHomeReady, readSuggestions } from "../home";
 import type { PaseoAgent, PaseoApi } from "../host-types";
 import { isMidTurn } from "../mate";
 import { prWatchTaskWarning } from "../watch-files";
+import type { RecurringWatch } from "../watches";
 import { TaskActivityTracker, registerTaskActivityHooks } from "./activity";
 import { registerTaskOpenHook } from "./charter";
 import { FmTasksError, runFmTasks } from "./command";
@@ -67,6 +70,7 @@ import {
   startQueuedTask,
 } from "./launch";
 import { TaskNotifier } from "./notifications";
+import { withOpenTasks } from "./recurring";
 import { CHANNEL_SLUG_RE, TaskRequestsProcessor, type MoveTaskHook } from "./requests";
 import { StallTracker } from "./stall";
 import { TaskSupervisor } from "./supervise";
@@ -189,11 +193,20 @@ export async function initTasksStore(tasksRoot: string): Promise<{ tasksRoot: st
   };
 }
 
+/** What the list shows beside the records: from the first mate's home, not from the tasks folder. */
+export interface OverviewExtras {
+  suggestions?: Suggestion[];
+  recurring?: RecurringWatch[];
+}
+
 export async function loadTasksOverview(
   tasksRoot: string,
   runtime: Record<string, RuntimeEntry> = {},
   supported = true,
+  extras: OverviewExtras = {},
 ): Promise<TasksOverview> {
+  const suggestions = extras.suggestions ?? [];
+  const recurring = extras.recurring ?? [];
   if (!supported) {
     return {
       supported: false,
@@ -204,8 +217,11 @@ export async function loadTasksOverview(
       needsUser: 0,
       brokenChannels: [],
       brokenTasks: [],
+      suggestions: [],
+      scheduled: [],
     };
   }
+  const unopened = (): ScheduledTask[] => recurring.map((watch) => ({ ...watch, openTaskId: null, openTaskState: null }));
   if (!(await rootExists(tasksRoot))) {
     return {
       supported: true,
@@ -216,22 +232,27 @@ export async function loadTasksOverview(
       needsUser: 0,
       brokenChannels: [],
       brokenTasks: [],
+      suggestions,
+      scheduled: unopened(),
     };
   }
   const runtimeJson = JSON.stringify(runtime);
   try {
     const raw = await runFmTasks(tasksRoot, ["overview", "--runtime", "-"], { stdin: runtimeJson });
+    const tasks = TaskListItemSchema.array()
+      .parse(raw.tasks ?? [])
+      .map((task) => markStalled(task, runtime));
     const overview: TasksOverview = {
       supported: true,
       initialized: true,
       tasksRoot,
       channels: ChannelSchema.array().parse(raw.channels ?? []),
-      tasks: TaskListItemSchema.array()
-        .parse(raw.tasks ?? [])
-        .map((task) => markStalled(task, runtime)),
+      tasks,
       needsUser: typeof raw.needsUser === "number" ? raw.needsUser : 0,
       brokenChannels: BrokenChannelSchema.array().parse(raw.brokenChannels ?? []),
       brokenTasks: BrokenTaskSchema.array().parse(raw.brokenTasks ?? []),
+      suggestions,
+      scheduled: await withOpenTasks(tasksRoot, recurring, tasks),
     };
     await writeTasksIndex(tasksRoot, overview).catch((error: unknown) => {
       console.warn("[firstmate] could not write .index.md:", error);
@@ -248,6 +269,8 @@ export async function loadTasksOverview(
         needsUser: 0,
         brokenChannels: [],
         brokenTasks: [],
+        suggestions,
+        scheduled: unopened(),
       };
     }
     throw error;
@@ -369,7 +392,9 @@ function formatActivityText(event: Record<string, unknown>): string {
   if (type === "created") {
     const channel = firstString(event.channel);
     const from = firstString(event.from);
-    if (channel !== null) return `Created in #${channel}${from === null ? "" : ` (${from})`}.`;
+    const watch = firstString(event.watch);
+    const source = from === null ? "" : ` (${from}${watch === null ? "" : `: ${watch}`})`;
+    if (channel !== null) return `Created in #${channel}${source}.`;
     return explicit ?? "Task created.";
   }
   if (type === "nudge") {
@@ -486,24 +511,6 @@ async function listTaskFiles(taskFolder: string): Promise<TaskFileEntry[]> {
   await walk(filesRoot);
   collected.sort((a, b) => a.path.localeCompare(b.path));
   return collected;
-}
-
-/**
- * Reads `<tasksRoot>/<channelSlug>/notes.md` read-only, refusing symlinks and
- * path traversal. Returns `null` when missing, binary, too large, or empty.
- */
-export async function readChannelNotes(tasksRoot: string, channelSlug: string): Promise<string | null> {
-  if (!CHANNEL_SLUG_RE.test(channelSlug)) return null;
-  try {
-    const { absolute } = await resolveInHome(tasksRoot, `${channelSlug}/notes.md`);
-    const linkInfo = await lstat(absolute);
-    if (linkInfo.isSymbolicLink() || !linkInfo.isFile()) return null;
-    const file = await readTextFile(tasksRoot, `${channelSlug}/notes.md`);
-    if (file.binary || file.tooLarge || file.content === null) return null;
-    return file.content.trim() === "" ? null : file.content;
-  } catch {
-    return null;
-  }
 }
 
 interface WorkerFolderRecord {
@@ -786,6 +793,24 @@ async function readInitialPrompt(paseo: PaseoApi, agentId: string): Promise<stri
   }
 }
 
+/**
+ * Reads `<tasksRoot>/<channelSlug>/notes.md` read-only, refusing symlinks and
+ * path traversal. Returns `null` when missing, binary, too large, or empty.
+ */
+export async function readChannelNotes(tasksRoot: string, channelSlug: string): Promise<string | null> {
+  if (!CHANNEL_SLUG_RE.test(channelSlug)) return null;
+  try {
+    const { absolute } = await resolveInHome(tasksRoot, `${channelSlug}/notes.md`);
+    const linkInfo = await lstat(absolute);
+    if (linkInfo.isSymbolicLink() || !linkInfo.isFile()) return null;
+    const file = await readTextFile(tasksRoot, `${channelSlug}/notes.md`);
+    if (file.binary || file.tooLarge || file.content === null) return null;
+    return file.content.trim() === "" ? null : file.content;
+  } catch {
+    return null;
+  }
+}
+
 export async function loadTaskDetail(
   tasksRoot: string,
   id: string,
@@ -912,7 +937,11 @@ export interface TasksRegistration {
 export function registerTasks(
   server: PluginServerContext,
   readConfig: () => Promise<FirstmateConfig>,
-  options: { onMoveTask?: MoveTaskHook | undefined } = {},
+  options: {
+    onMoveTask?: MoveTaskHook | undefined;
+    /** The recurring task watches, from the watch runner. */
+    recurringWatches?: (() => Promise<RecurringWatch[]>) | undefined;
+  } = {},
 ): TasksRegistration {
   const stall = new StallTracker({ stateFile: join(pluginDir(), "task-stalls.json") });
   const activity = new TaskActivityTracker((taskId) => stall.reset(taskId));
@@ -1024,13 +1053,31 @@ export function registerTasks(
   const stopRequests = requests.start();
   supervisor.start();
 
+  /** Suggestions and recurring watches; a failure to read either leaves the tasks on screen. */
+  async function overviewExtras(): Promise<OverviewExtras> {
+    const [suggestions, recurring] = await Promise.all([
+      (async () => {
+        const home = resolveHome(await readConfig());
+        return (await isHomeReady(home)) ? readSuggestions(home) : [];
+      })().catch((error: unknown) => {
+        console.warn("[firstmate] could not read suggestions for Tasks:", error);
+        return [];
+      }),
+      (options.recurringWatches?.() ?? Promise.resolve([])).catch((error: unknown) => {
+        console.warn("[firstmate] could not read recurring watches for Tasks:", error);
+        return [];
+      }),
+    ]);
+    return { suggestions, recurring };
+  }
+
   server.handle(loadTasksRpc, async (_input, { paseo }) => {
     remember(paseo);
     const supported = await daemonSupportsTasks();
     const root = await tasksRoot();
     if (!supported) return loadTasksOverview(root, {}, false);
     const runtime = (await rootExists(root)) ? await collectRuntime(paseo) : {};
-    const overview = await loadTasksOverview(root, runtime, true);
+    const overview = await loadTasksOverview(root, runtime, true, await overviewExtras());
     if (!overview.initialized) return overview;
     return { ...overview, prWatchWarning: await prWatchWarning() };
   });

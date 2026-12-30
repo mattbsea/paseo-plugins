@@ -115,6 +115,16 @@ export function startWatches(
     async disabled() {
       return (await readConfig()).disabledWatches;
     },
+    async tasksRoot() {
+      if (!(await daemonSupportsTasks())) return null;
+      try {
+        return resolveTasksRoot(await readConfig());
+      } catch (error) {
+        // A tasks folder set inside the home is refused; the watch still runs, without Tasks.
+        console.warn("[firstmate] watches run without a tasks folder:", error);
+        return null;
+      }
+    },
     async deliver(text) {
       return deliverToMate(paseo, await readConfig(), text);
     },

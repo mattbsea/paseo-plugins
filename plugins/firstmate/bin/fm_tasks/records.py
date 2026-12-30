@@ -1,12 +1,15 @@
 """The record formats of the design's section 5, and the state shown for a task."""
 import json
 import os
+import re
 
 from .common import CHANNEL_SLUG, Invalid, FmError, now, read_text, write_text
 
 LIFECYCLES = ("queued", "starting", "open", "paused", "moving", "done", "cancelled")
 CLOSED = ("done", "cancelled")
 CREATED_FROM = ("screen", "first-mate", "suggestion", "recurring")
+# A recurring watch's file name: also the name of its state file in `.recurring/`.
+WATCH_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 SUMMARY_STATES = ("working", "question", "review", "waiting", "failed")
 AGENT_STATES = ("running", "idle", "error", "gone", "none")
 

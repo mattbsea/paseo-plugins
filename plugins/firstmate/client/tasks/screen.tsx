@@ -1,7 +1,8 @@
 /**
  * The Tasks screen: channel list with Needs you / To review at the top, channel
- * filter + title search, new/rename/archive channel modals, and the read-only
- * task page (side-by-side on wide windows, pushed full-screen on phones).
+ * filter + title search, new/rename/archive channel modals, Suggested and
+ * Scheduled after the channels, and the read-only task page (side-by-side on
+ * wide windows, pushed full-screen on phones).
  */
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc, useSettings, type PluginScreenProps } from "@getpaseo/plugin/client";
@@ -16,6 +17,7 @@ import { isSendKey, type WebKeyPressEvent } from "../keys";
 import { FONT_SIZE, lineHeightFor } from "../type-scale";
 import { Banner, IconButton, Spinner, errorText } from "../ui";
 import { ChannelBadge, EditChannelModal, NewChannelModal } from "./channel-modal";
+import { ScheduledSection, SuggestedSection } from "./extras";
 import {
   GENERAL_CHANNEL_SLUG,
   TASKS_SCREEN_ID,
@@ -788,9 +790,41 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
         ? "All"
         : "All channels";
 
+  /** Where a new task goes from here: the one channel in view, else General. */
+  const viewedChannelSlug =
+    grouped.selectedChannel !== null && !grouped.selectedChannel.archived
+      ? grouped.selectedChannel.slug
+      : GENERAL_CHANNEL_SLUG;
+
   const mid = Math.ceil(grouped.channelGroups.length / 2);
   const leftGroups = twoColChannels ? grouped.channelGroups.slice(0, mid) : grouped.channelGroups;
   const rightGroups = twoColChannels ? grouped.channelGroups.slice(mid) : [];
+
+  /** The sections after the channels: suggestions, then recurring tasks. */
+  const extras =
+    data === null ? null : (
+      <>
+        <SuggestedSection
+          theme={theme}
+          compact={compact}
+          suggestions={data.suggestions}
+          searchQuery={searchQuery}
+          channelSlug={viewedChannelSlug}
+          onCreated={(created) => {
+            refresh();
+            selectTask(created.id);
+          }}
+        />
+        <ScheduledSection
+          theme={theme}
+          scheduled={data.scheduled}
+          searchQuery={searchQuery}
+          channelFilter={grouped.selectedChannel?.slug ?? null}
+          channelNames={channelNames}
+          onSelectTask={(id) => selectTask(id)}
+        />
+      </>
+    );
 
   const listContent =
     data === null ? (
@@ -927,6 +961,7 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
                   onEditChannel={(channel) => setEditingChannel(channel)}
                 />
               ))}
+              {extras}
             </View>
           </View>
         ) : (
@@ -947,6 +982,8 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
         {grouped.selectedChannel !== null && grouped.totalMatched === 0 && searchQuery.trim() === "" ? (
           <Text style={[styles.muted, { paddingTop: 6 }]}>No tasks in {grouped.selectedChannel.name} yet.</Text>
         ) : null}
+
+        {twoColChannels ? null : extras}
       </ScrollView>
     );
 
@@ -1079,11 +1116,7 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
           compact={compact}
           narrow={showSplit}
           activeChannels={grouped.activeChannels}
-          defaultChannelSlug={
-            grouped.selectedChannel !== null && !grouped.selectedChannel.archived
-              ? grouped.selectedChannel.slug
-              : GENERAL_CHANNEL_SLUG
-          }
+          defaultChannelSlug={viewedChannelSlug}
           onCreated={(created) => {
             refresh();
             selectTask(created.id);

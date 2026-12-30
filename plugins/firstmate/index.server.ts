@@ -67,7 +67,9 @@ export default function contribute(server: PluginServerContext) {
   const steers = new CaptainSteers();
   // The scripts in the home's watches/ folder, run on their schedules; see server/watches.ts.
   const watches = startWatches(server, readFirstmateConfig);
-  const tasks = registerTasks(server, readFirstmateConfig);
+  const tasks = registerTasks(server, readFirstmateConfig, {
+    recurringWatches: () => watches.runner.recurring(),
+  });
 
   server.handle(readConfig, async () => {
     const config = await readFirstmateConfig();
@@ -216,8 +218,8 @@ export default function contribute(server: PluginServerContext) {
   return () => {
     unregisterRelay();
     unregisterCrewSeen();
-    tasks.stop();
     unregisterRepoFiles();
+    tasks.stop();
     watches.stop();
   };
 }

@@ -11,6 +11,7 @@ read before you move.
 
 ### Added
 
+- **Repository clones, `repo-files/` and local-only safety behind a setting** (*Use repository clones in `repos/`*, off by default). While off, nothing about today's behaviour changes. While on, the plugin creates `repos/`, `repo-files/` and `backups/`, appends the repository-clones instructions to `AGENTS.md`, copies `repo-files/<name>/` into new trusted worktrees via `worktree.create.after`, and exposes `firstmate.repos.*` RPCs backed by `bin/fm-tasks` (locked fetch, locked local-only fast-forward landing to the approved commit with a backup bundle, leftovers inspection, and safe worktree checks/removal).
 - **Task creation, desks, charter injection, and live task chat** (Paseo 0.22+):
   - **Add a task…** at the bottom of the Tasks list (channel chip defaulting to the viewed channel or General, **Later** toggle, immediate selection/opening of the created task, auto-initializing `tasks/` if needed).
   - **Tasks settings** under Settings › Plugins › FirstMate › Tasks: **Tasks working at once** (`tasksLimit`, default `3`), **Default model for tasks** (`tasksProvider`, defaulting to "Same as the first mate" with Cheapskate underlying-model lookup and no automatic fallback), and **Permission level for tasks** (`tasksModeId`, refused on save and at launch when unsupported).

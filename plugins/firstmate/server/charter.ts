@@ -69,7 +69,7 @@ export async function renderCharter(values: CharterValues, charter?: string): Pr
           home: values.home,
           tasksRoot,
           roleLabel: CREW_LABELS.role,
-          taskAgentRole: CREW_LABELS.taskAgentRole,
+          taskAgentRole: CREW_LABELS.taskRole,
           taskCrewRole: CREW_LABELS.taskCrewRole,
         }),
   ]);

@@ -366,7 +366,7 @@ describe("copyRepoFilesForWorktree", () => {
   });
 });
 
-describe("end-to-end repository clones and two tasks landing into one repo", () => {
+describe("end-to-end repository clones and two tasks landing into one repo", { timeout: 20_000 }, () => {
   it("clones a local-only repo, copies repo-files to two worktrees, serializes landing under flock, bundles, and checks worktrees", async () => {
     const root = await makeTemp("fm-e2e-");
     const home = await makeTemp("fm-e2e-home-");

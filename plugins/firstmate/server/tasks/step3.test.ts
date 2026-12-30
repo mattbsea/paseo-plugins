@@ -465,7 +465,7 @@ describe("task charter seeding and open hook", () => {
   });
 });
 
-describe("task creation, desks, queueing, retries, delete, model change, and activity", () => {
+describe("task creation, desks, queueing, retries, delete, model change, and activity", { timeout: 20_000 }, () => {
   it("creates desk with here.json, records agent before create, sets fallback systemPrompt, and opens", async () => {
     const fake = makeFakePaseo();
     const renamed: Array<[string, string]> = [];

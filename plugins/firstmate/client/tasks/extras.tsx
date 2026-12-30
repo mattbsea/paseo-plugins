@@ -110,25 +110,27 @@ export function SuggestedSection({
 
   function start(suggestion: Suggestion): void {
     void suggestionRemovals
-      .run(suggestion, async () => {
+      .run(suggestion, () =>
         // The task first: a failure to make it leaves the suggestion where it was.
-        const { task } = await create({
+        create({
           channel: channelSlug,
           title: suggestion.label,
           brief: suggestion.prompt,
           later: false,
           from: "suggestion",
-        });
-        if (task.error !== null) {
-          toast.show(`Task created, failed to start: ${task.error}`, { variant: "warning" });
-        } else if (task.lifecycle === "queued") {
-          toast.show("Task queued (limit reached).", { variant: "info" });
-        }
-        await dismiss(suggestion).catch((caught: unknown) =>
-          toast.error(`The task was created, but its suggestion could not be removed: ${errorText(caught)}`),
-        );
-        onCreated(task);
-      })
+        }).then(({ task }) => {
+          if (task.error !== null) {
+            toast.show(`Task created, failed to start: ${task.error}`, { variant: "warning" });
+          } else if (task.lifecycle === "queued") {
+            toast.show("Task queued (limit reached).", { variant: "info" });
+          }
+          return dismiss(suggestion)
+            .catch((caught: unknown) =>
+              toast.error(`The task was created, but its suggestion could not be removed: ${errorText(caught)}`),
+            )
+            .then(() => onCreated(task));
+        }),
+      )
       ?.catch((caught: unknown) => toast.error(errorText(caught)));
   }
 

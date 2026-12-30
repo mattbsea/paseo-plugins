@@ -55,6 +55,7 @@ const RECORDS: readonly TemplatePath[] = [
   TEMPLATES.suggestions,
   TEMPLATES.suggestionsDismissed,
   TEMPLATES.opening,
+  TEMPLATES.taskCharter,
   TEMPLATES.icon,
 ];
 

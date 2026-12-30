@@ -1,0 +1,752 @@
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { FirstmateConfigSchema, type FirstmateConfig } from "../../shared/fleet";
+import type { PaseoAgent, PaseoApi, TimelineEntry } from "../host-types";
+import { TaskActivityTracker } from "./activity";
+import { assertNoAncestorInstructionFiles, findAncestorInstructionFiles } from "./ancestors";
+import { TASK_FALLBACK_SYSTEM_PROMPT, registerTaskOpenHook, renderTaskCharter, seedTaskCharter } from "./charter";
+import { runFmTasks } from "./command";
+import {
+  changeTaskAgentModel,
+  createTaskAndLaunch,
+  deleteFailedTask,
+  drainTaskQueue,
+  retryFailedTask,
+  sendTaskAgentPrompt,
+  startQueuedTask,
+} from "./launch";
+import {
+  claudeTaskProviderOptions,
+  parseProviderModel,
+  resolveTaskLaunchModel,
+  validateTaskSettingsOnSave,
+} from "./model";
+
+let tempRoot = "";
+let homeDir = "";
+let tasksRoot = "";
+let desksRoot = "";
+let fakePaseoHome = "";
+const prevPaseoHome = process.env.PASEO_HOME;
+
+beforeEach(async () => {
+  tempRoot = await mkdtemp(join(tmpdir(), "fm-step3-"));
+  homeDir = join(tempRoot, "home");
+  tasksRoot = join(tempRoot, "tasks");
+  desksRoot = join(tempRoot, "desks");
+  fakePaseoHome = join(tempRoot, "paseo");
+  await mkdir(homeDir, { recursive: true });
+  await mkdir(fakePaseoHome, { recursive: true });
+  process.env.PASEO_HOME = fakePaseoHome;
+});
+
+afterEach(async () => {
+  if (prevPaseoHome === undefined) delete process.env.PASEO_HOME;
+  else process.env.PASEO_HOME = prevPaseoHome;
+  await rm(tempRoot, { recursive: true, force: true });
+});
+
+function makeConfig(overrides: Partial<FirstmateConfig> = {}): FirstmateConfig {
+  return FirstmateConfigSchema.parse({
+    home: homeDir,
+    tasksDir: tasksRoot,
+    ...overrides,
+  });
+}
+
+function makeAgent(overrides: Partial<PaseoAgent> & { metadata?: Record<string, unknown> } = {}): PaseoAgent {
+  return {
+    id: "agent-1",
+    workspaceId: "wks-1",
+    title: "Agent",
+    provider: "claude",
+    model: "claude-sonnet-4-5",
+    status: "idle",
+    cwd: homeDir,
+    currentModeId: "bypassPermissions",
+    availableModes: [
+      { id: "default", label: "Always Ask" },
+      { id: "acceptEdits", label: "Accept File Edits" },
+      { id: "auto", label: "Auto" },
+      { id: "bypassPermissions", label: "Bypass", isUnattended: true },
+    ],
+    thinkingOptionId: "medium",
+    pendingPermissions: [],
+    requiresAttention: false,
+    lastError: null,
+    updatedAt: "2026-12-30T12:00:00Z",
+    archivedAt: null,
+    labels: {},
+    metadata: {},
+    ...overrides,
+  } as unknown as PaseoAgent;
+}
+
+function makeFakePaseo(options: {
+  agents?: Map<string, PaseoAgent>;
+  workspaces?: Map<string, { id: string; projectId: string; cwd: string; archivedAt: string | null }>;
+  projects?: Array<{ projectId: string; projectRootPath: string; projectCustomName: string | null }>;
+  modesByProvider?: Record<string, Array<{ id: string; label: string; isUnattended?: boolean }>>;
+  modelsByProvider?: Record<string, Array<{ id: string; label: string }>>;
+  createAgentImpl?: (input: Record<string, unknown>) => Promise<void>;
+  createWorkspaceError?: (input: Record<string, unknown>) => Error | null;
+  timelines?: Map<string, TimelineEntry[]>;
+} = {}) {
+  const agents = options.agents ?? new Map<string, PaseoAgent>();
+  const workspaces = options.workspaces ?? new Map();
+  const projects = options.projects ?? [];
+  const timelines = options.timelines ?? new Map<string, TimelineEntry[]>();
+  const sent: Array<{ agentId: string; text: string; opts: unknown }> = [];
+  const createdAgents: Array<Record<string, unknown>> = [];
+  const createdWorkspaces: Array<Record<string, unknown>> = [];
+  const archivedAgents: string[] = [];
+  const archivedWorkspaces: string[] = [];
+  const claimedAgentIds = new Set<string>();
+  const modesByProvider = options.modesByProvider ?? {
+    claude: [
+      { id: "default", label: "Always Ask" },
+      { id: "acceptEdits", label: "Accept File Edits" },
+      { id: "auto", label: "Auto" },
+      { id: "bypassPermissions", label: "Bypass", isUnattended: true },
+    ],
+    codex: [
+      { id: "auto", label: "Default" },
+      { id: "full-access", label: "Full Access", isUnattended: true },
+    ],
+    pi: [],
+  };
+  const modelsByProvider = options.modelsByProvider ?? {
+    claude: [
+      { id: "claude-sonnet-4-5", label: "Sonnet" },
+      { id: "claude-haiku-4-5", label: "Haiku" },
+    ],
+    codex: [{ id: "gpt-5.4", label: "GPT-5.4" }],
+  };
+
+  let wsSeq = 1;
+  const makeWsHandle = (id: string) => ({
+    id,
+    get projectId() {
+      return workspaces.get(id)?.projectId ?? null;
+    },
+    get directory() {
+      return workspaces.get(id)?.cwd ?? null;
+    },
+    async refresh() {
+      const ws = workspaces.get(id);
+      if (!ws) return null;
+      return {
+        ...ws,
+        projectCustomName: projects.find((p) => p.projectId === ws.projectId)?.projectCustomName ?? null,
+      };
+    },
+    async archive() {
+      const ws = workspaces.get(id);
+      if (ws) ws.archivedAt = "2026-12-30T15:00:00Z";
+      archivedWorkspaces.push(id);
+      return { requestId: "r", workspaceId: id, archivedAt: "2026-12-30T15:00:00Z", error: null };
+    },
+    agents: {
+      async create(input: Record<string, unknown>) {
+        if (typeof input.agentId === "string") {
+          if (claimedAgentIds.has(input.agentId)) throw new Error("agent_id_conflict");
+          claimedAgentIds.add(input.agentId);
+        }
+        createdAgents.push({ workspaceId: id, ...input });
+        if (options.createAgentImpl) await options.createAgentImpl(input);
+        const cfg = input.config as { provider: string; modeId?: string; thinkingOptionId?: string };
+        const parsed = parseProviderModel(cfg.provider);
+        const agentId = (input.agentId as string | undefined) ?? `gen-${createdAgents.length}`;
+        const ws = workspaces.get(id);
+        const created = makeAgent({
+          id: agentId,
+          workspaceId: id,
+          cwd: ws?.cwd ?? desksRoot,
+          title: (input.title as string | null) ?? null,
+          provider: parsed.provider,
+          model: parsed.model,
+          currentModeId: cfg.modeId ?? null,
+          thinkingOptionId: cfg.thinkingOptionId ?? null,
+          labels: (input.labels as Record<string, string>) ?? {},
+        });
+        agents.set(agentId, created);
+        if (typeof input.prompt === "string") {
+          timelines.set(agentId, [
+            {
+              seqStart: 1,
+              seqEnd: 1,
+              turnId: "t0",
+              item: {
+                type: "user_message",
+                text: input.prompt,
+                clientMessageId: input.clientMessageId as string | undefined,
+              },
+            } as unknown as TimelineEntry,
+          ]);
+        }
+        return { id: agentId };
+      },
+    },
+  });
+
+  const paseo = {
+    projects: {
+      async list() {
+        return { projects };
+      },
+    },
+    workspaces: {
+      ref: makeWsHandle,
+      async create(input: { title?: string; source: { kind: string; path: string; projectId?: string } }) {
+        createdWorkspaces.push(input);
+        if (options.createWorkspaceError) {
+          const err = options.createWorkspaceError(input);
+          if (err) throw err;
+        }
+        const projectId = input.source.projectId ?? "prj_auto";
+        const id = `wks-${wsSeq++}`;
+        workspaces.set(id, { id, projectId, cwd: input.source.path, archivedAt: null });
+        if (!projects.some((p) => p.projectId === projectId)) {
+          projects.push({ projectId, projectRootPath: desksRoot, projectCustomName: null });
+        }
+        return makeWsHandle(id);
+      },
+    },
+    agents: {
+      async list(input?: { filter?: { labels?: Record<string, string> }; includeBackground?: boolean }) {
+        const wanted = input?.filter?.labels ?? {};
+        const entries = [...agents.values()]
+          .filter((agent) => Object.entries(wanted).every(([k, v]) => agent.labels[k] === v))
+          .map((agent) => ({ agent }));
+        return { entries, pageInfo: { nextCursor: null } };
+      },
+      ref(agentId: string) {
+        return {
+          async refresh() {
+            const agent = agents.get(agentId);
+            if (!agent) throw new Error(`Agent not found: ${agentId}`);
+            return { agent, project: null };
+          },
+          async send(text: string, opts?: unknown) {
+            sent.push({ agentId, text, opts });
+          },
+          async archive() {
+            const agent = agents.get(agentId);
+            if (agent) (agent as { archivedAt: string | null }).archivedAt = "2026-12-30T15:00:00Z";
+            archivedAgents.push(agentId);
+            return { archivedAt: "2026-12-30T15:00:00Z" };
+          },
+          timeline: {
+            async refetch() {
+              return { entries: timelines.get(agentId) ?? [] };
+            },
+          },
+        };
+      },
+    },
+    providers: {
+      async listModes(provider: string) {
+        return { modes: modesByProvider[provider] ?? [] };
+      },
+      async listModels(provider: string) {
+        return { models: modelsByProvider[provider] ?? [] };
+      },
+    },
+  } as unknown as PaseoApi;
+
+  return { paseo, agents, workspaces, projects, timelines, sent, createdAgents, createdWorkspaces, archivedAgents, archivedWorkspaces };
+}
+
+describe("ancestor instruction-file checks", () => {
+  it("finds AGENTS.md, CLAUDE.md, and .claude/CLAUDE.md while stopping below $HOME", async () => {
+    const userHome = join(tempRoot, "user");
+    const rootA = join(userHome, ".paseo", "plugin-data", "firstmate", "tasks");
+    const rootB = join(userHome, ".paseo", "plugin-data", "firstmate", "desks");
+    await mkdir(join(userHome, ".claude"), { recursive: true });
+    await mkdir(rootA, { recursive: true });
+    await mkdir(rootB, { recursive: true });
+    await writeFile(join(userHome, ".claude", "CLAUDE.md"), "user global");
+
+    expect(await findAncestorInstructionFiles([rootA, rootB, join(userHome, ".paseo")], userHome)).toEqual([]);
+
+    const bad = join(userHome, ".paseo", ".claude", "CLAUDE.md");
+    await mkdir(join(userHome, ".paseo", ".claude"), { recursive: true });
+    await writeFile(bad, "leaked");
+    expect(await findAncestorInstructionFiles([rootA, rootB], userHome)).toEqual([bad]);
+    await expect(assertNoAncestorInstructionFiles([rootA], userHome)).rejects.toThrow(bad);
+  });
+});
+
+describe("model & permission resolution", () => {
+  it("resolves Cheapskate first mate from activeRoute metadata or owner backend", async () => {
+    const mate = makeAgent({
+      id: "mate-cs",
+      provider: "cheapskate",
+      model: "auto",
+      currentModeId: "bypassPermissions",
+      metadata: { "cheapskate.activeRoute": { selection: "codex/gpt-5.4" } },
+    });
+    const fake = makeFakePaseo({ agents: new Map([[mate.id, mate]]) });
+    const config = makeConfig({ mateAgentId: mate.id });
+
+    const resolved = await resolveTaskLaunchModel(fake.paseo, config);
+    expect(resolved.provider).toBe("codex");
+    expect(resolved.model).toBe("gpt-5.4");
+    expect(resolved.modeId).toBe("full-access");
+    expect(resolved.options).toBeUndefined();
+
+    // Fallback to cheapskate.owner background backend when metadata is empty.
+    const mateNoMeta = makeAgent({
+      id: "mate-cs-2",
+      provider: "cheapskate",
+      model: "auto",
+      currentModeId: null,
+      metadata: {},
+    });
+    const backend = makeAgent({
+      id: "backend-1",
+      provider: "claude",
+      model: "claude-sonnet-4-5",
+      currentModeId: "acceptEdits",
+      labels: { "cheapskate.owner": mateNoMeta.id },
+    });
+    const fake2 = makeFakePaseo({
+      agents: new Map([
+        [mateNoMeta.id, mateNoMeta],
+        [backend.id, backend],
+      ]),
+    });
+    const resolved2 = await resolveTaskLaunchModel(fake2.paseo, makeConfig({ mateAgentId: mateNoMeta.id }));
+    expect(resolved2.selection).toBe("claude/claude-sonnet-4-5");
+    expect(resolved2.modeId).toBe("acceptEdits");
+    expect(resolved2.options).toEqual({
+      additionalDirectories: [tasksRoot, join(homeDir, "data")],
+      allowedTools: ["mcp__paseo__*"],
+    });
+  });
+
+  it("refuses cheapskate/* directly and refuses unsupported modes on save and at launch", async () => {
+    const mate = makeAgent({ id: "mate-1", provider: "claude", model: "claude-sonnet-4-5", currentModeId: "bypassPermissions" });
+    const fake = makeFakePaseo({ agents: new Map([[mate.id, mate]]) });
+
+    await expect(
+      validateTaskSettingsOnSave(fake.paseo, makeConfig({ mateAgentId: mate.id, tasksProvider: "cheapskate/auto" })),
+    ).rejects.toThrow(/cheapskate/i);
+    await expect(
+      validateTaskSettingsOnSave(fake.paseo, makeConfig({ mateAgentId: mate.id, tasksProvider: "codex/gpt-5.4", tasksModeId: "bypassPermissions" })),
+    ).rejects.toThrow(/not offered/i);
+    await expect(
+      resolveTaskLaunchModel(fake.paseo, makeConfig({ mateAgentId: mate.id, tasksProvider: "codex/gpt-5.4", tasksModeId: "bypassPermissions" })),
+    ).rejects.toThrow(/not offered/i);
+
+    // Provider exposing no modes omits modeId cleanly.
+    const noModes = await resolveTaskLaunchModel(fake.paseo, makeConfig({ mateAgentId: mate.id, tasksProvider: "pi/default" }));
+    expect(noModes.modeId).toBe("");
+  });
+
+  it("builds Claude Trial 5 options for default and acceptEdits", () => {
+    expect(claudeTaskProviderOptions("claude", "bypassPermissions", "/r/tasks", "/r/home")).toBeUndefined();
+    expect(claudeTaskProviderOptions("claude", "auto", "/r/tasks", "/r/home")).toBeUndefined();
+    expect(claudeTaskProviderOptions("codex", "default", "/r/tasks", "/r/home")).toBeUndefined();
+    expect(claudeTaskProviderOptions("claude", "acceptEdits", "/r/tasks", "/r/home")).toEqual({
+      additionalDirectories: ["/r/tasks", "/r/home/data"],
+      allowedTools: ["mcp__paseo__*"],
+    });
+    expect(claudeTaskProviderOptions("claude", "default", "/r/tasks", "/r/home")).toEqual({
+      additionalDirectories: ["/r/tasks", "/r/home/data"],
+      allowedTools: [
+        "Read(//r/tasks/**)",
+        "Edit(//r/tasks/**)",
+        "Write(//r/tasks/**)",
+        "Read(//r/home/data/**)",
+        "mcp__paseo__*",
+      ],
+    });
+  });
+});
+
+describe("task charter seeding and open hook", () => {
+  it("seeds without overwriting user edits and renders fixed placeholders only", async () => {
+    await seedTaskCharter(homeDir);
+    const charterPath = join(homeDir, "data", "task-charter.md");
+    expect(existsSync(charterPath)).toBe(true);
+    const seeded = await readFile(charterPath, "utf8");
+    expect(seeded).toContain("omitting `maxRuns`");
+    expect(seeded).toContain("./here.json");
+
+    await writeFile(charterPath, "<!-- note -->\nCustom task {{id}} at {{home}} / {{root}} / {{tasksRoot}}");
+    await seedTaskCharter(homeDir);
+    expect(await readFile(charterPath, "utf8")).toContain("Custom task");
+
+    const rendered = await renderTaskCharter({ home: homeDir, tasksRoot, taskId: "demo-a1b2" });
+    expect(rendered).toBe(`Custom task demo-a1b2 at ${homeDir} / ${tempRoot} / ${tasksRoot}`);
+  });
+
+  it("appends charter on task open, skips history and non-tasks, and refuses lacking capability", async () => {
+    await seedTaskCharter(homeDir);
+    const hooks = new Map<string, (payload: unknown, ctx: unknown) => Promise<unknown>>();
+    const server = {
+      addHook(name: string, fn: (payload: unknown, ctx: unknown) => Promise<unknown>) {
+        hooks.set(name, fn);
+        return () => hooks.delete(name);
+      },
+    } as never;
+    registerTaskOpenHook(server, async () => makeConfig());
+    const openHook = hooks.get("agent.open.before")!;
+
+    // Non-task agent is left alone.
+    expect(
+      await openHook(
+        {
+          request: {
+            agentId: "a0",
+            provider: "claude",
+            purpose: "interactive",
+            labels: { "firstmate.role": "crew" },
+            capabilities: { appendSystemPrompt: false },
+          },
+        },
+        {},
+      ),
+    ).toBeUndefined();
+
+    // History open of task agent is skipped.
+    expect(
+      await openHook(
+        {
+          request: {
+            agentId: "a1",
+            provider: "claude",
+            purpose: "history",
+            labels: { "firstmate.role": "task", "firstmate.task": "demo-a1b2" },
+            capabilities: { appendSystemPrompt: false },
+          },
+        },
+        {},
+      ),
+    ).toBeUndefined();
+
+    // Provider without appendSystemPrompt is refused.
+    await expect(
+      openHook(
+        {
+          request: {
+            agentId: "a2",
+            provider: "noappend",
+            purpose: "interactive",
+            labels: { "firstmate.role": "task", "firstmate.task": "demo-a1b2" },
+            capabilities: { appendSystemPrompt: false },
+          },
+        },
+        {},
+      ),
+    ).rejects.toThrow(/does not support appended system prompts/i);
+
+    // Capable task agent receives appended charter.
+    const result = (await openHook(
+      {
+        request: {
+          agentId: "a3",
+          provider: "claude",
+          purpose: "interactive",
+          labels: { "firstmate.role": "task", "firstmate.task": "demo-a1b2" },
+          capabilities: { appendSystemPrompt: true },
+          appendSystemPrompt: ["existing"],
+        },
+      },
+      {},
+    )) as { appendSystemPrompt: string[] };
+    expect(result.appendSystemPrompt[0]).toBe("existing");
+    expect(result.appendSystemPrompt[1]).toContain("demo-a1b2");
+  });
+});
+
+describe("task creation, desks, queueing, retries, delete, model change, and activity", () => {
+  it("creates desk with here.json, records agent before create, sets fallback systemPrompt, and opens", async () => {
+    const fake = makeFakePaseo();
+    const renamed: Array<[string, string]> = [];
+    let cfg = makeConfig({ tasksProvider: "claude/claude-sonnet-4-5", tasksModeId: "default" });
+    const readConfig = async () => cfg;
+
+    const created = await createTaskAndLaunch(
+      fake.paseo,
+      readConfig,
+      tasksRoot,
+      { channel: "general", brief: "Plan the raised beds\nWith drip lines.", later: false, from: "screen" },
+      {
+        createProjectDir: async () => "prj_tasks",
+        renameProjectDir: async (id, name) => {
+          renamed.push([id, name]);
+        },
+        userHome: join(tempRoot, "no-user"),
+      },
+    );
+
+    expect(created.lifecycle).toBe("open");
+    expect(created.title).toBe("Plan the raised beds");
+    expect(created.agentId).toBeTruthy();
+    expect(renamed).toEqual([["prj_tasks", "FirstMate Tasks"]]);
+    expect(fake.createdWorkspaces[0]).toMatchObject({
+      source: { kind: "directory", path: join(desksRoot, created.id), projectId: "prj_tasks" },
+    });
+    const here = JSON.parse(await readFile(join(desksRoot, created.id, "here.json"), "utf8"));
+    expect(here).toEqual({ task: created.id, folder: created.folder, channel: "general" });
+
+    expect(fake.createdAgents[0]).toMatchObject({
+      agentId: created.agentId,
+      labels: { "firstmate.role": "task", "firstmate.task": created.id },
+      config: {
+        provider: "claude/claude-sonnet-4-5",
+        modeId: "default",
+        systemPrompt: TASK_FALLBACK_SYSTEM_PROMPT,
+      },
+    });
+  });
+
+  it("recovers cleanly when saved tasksProjectId is missing", async () => {
+    const fake = makeFakePaseo({
+      createWorkspaceError: (input) => {
+        const src = input.source as { projectId?: string };
+        return src.projectId === "prj_deleted" ? new Error("Unknown project: prj_deleted") : null;
+      },
+    });
+    const cfg = makeConfig({ tasksProvider: "codex/gpt-5.4", tasksModeId: "full-access", tasksProjectId: "prj_deleted" });
+    const created = await createTaskAndLaunch(
+      fake.paseo,
+      async () => cfg,
+      tasksRoot,
+      { channel: "general", brief: "Recover project", later: false, from: "screen" },
+      {
+        createProjectDir: async () => "prj_fresh",
+        renameProjectDir: async () => {},
+        userHome: join(tempRoot, "no-user"),
+      },
+    );
+    expect(created.lifecycle).toBe("open");
+    expect(fake.createdWorkspaces).toHaveLength(2);
+    expect((fake.createdWorkspaces[1]!.source as { projectId: string }).projectId).toBe("prj_fresh");
+  });
+
+  it("respects later toggle and tasksLimit, drains limit-queued FIFO while keeping later tasks queued", async () => {
+    const fake = makeFakePaseo();
+    const cfg = makeConfig({ tasksLimit: 1, tasksProvider: "codex/gpt-5.4", tasksModeId: "full-access" });
+    const runtimeRef = { map: {} as Record<string, { agent: string }> };
+    const hooks = {
+      createProjectDir: async () => "prj_tasks",
+      renameProjectDir: async () => {},
+      userHome: join(tempRoot, "no-user"),
+      collectRuntime: async () => runtimeRef.map,
+    };
+
+    const t1 = await createTaskAndLaunch(
+      fake.paseo,
+      async () => cfg,
+      tasksRoot,
+      { channel: "general", brief: "First task", later: false, from: "screen" },
+      hooks,
+    );
+    expect(t1.lifecycle).toBe("open");
+    runtimeRef.map = { [t1.id]: { agent: "running" } };
+
+    const tLater = await createTaskAndLaunch(
+      fake.paseo,
+      async () => cfg,
+      tasksRoot,
+      { channel: "general", brief: "Later task", later: true, from: "screen" },
+      hooks,
+    );
+    const tQueued = await createTaskAndLaunch(
+      fake.paseo,
+      async () => cfg,
+      tasksRoot,
+      { channel: "general", brief: "Queued by limit", later: false, from: "screen" },
+      hooks,
+    );
+    expect(tLater.lifecycle).toBe("queued");
+    expect(tQueued.lifecycle).toBe("queued");
+
+    // Free capacity -> only tQueued drains; tLater stays queued.
+    runtimeRef.map = {};
+    const drained = await drainTaskQueue(fake.paseo, async () => cfg, tasksRoot, hooks);
+    expect(drained).toEqual([tQueued.id]);
+
+    const afterDrainLater = await runFmTasks(tasksRoot, ["task", "show", tLater.id]);
+    expect((afterDrainLater.task as { lifecycle: string }).lifecycle).toBe("queued");
+
+    // Explicit Start launches tLater.
+    const startedLater = await startQueuedTask(fake.paseo, async () => cfg, tasksRoot, tLater.id, hooks);
+    expect(startedLater.lifecycle).toBe("open");
+  });
+
+  it("retries without duplicate agents and deletes failed starting tasks cleanly", async () => {
+    let failOnce = true;
+    const fake = makeFakePaseo({
+      createAgentImpl: async () => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error("auto mode is not supported on Haiku");
+        }
+      },
+    });
+    const cfg = makeConfig({ tasksProvider: "claude/claude-haiku-4-5", tasksModeId: "auto" });
+    const hooks = {
+      createProjectDir: async () => "prj_tasks",
+      renameProjectDir: async () => {},
+      userHome: join(tempRoot, "no-user"),
+    };
+
+    const failed = await createTaskAndLaunch(
+      fake.paseo,
+      async () => cfg,
+      tasksRoot,
+      { channel: "general", brief: "Fail then retry", later: false, from: "screen" },
+      hooks,
+    );
+    expect(failed.state).toBe("needs-you");
+    expect(failed.error).toContain("Haiku");
+    const firstAgentId = failed.agentId;
+
+    // Retry mints a fresh agentId because Paseo's CreationService permanently claims failed ids,
+    // moves the previous id to pastAgentIds, and leaves only one live agent.
+    const retried = await retryFailedTask(fake.paseo, async () => cfg, tasksRoot, failed.id, hooks);
+    expect(retried.lifecycle).toBe("open");
+    expect(retried.agentId).not.toBe(firstAgentId);
+    expect(retried.pastAgentIds).toContain(firstAgentId);
+    expect(fake.agents.size).toBe(1);
+
+    // Crash recovery: if a live agent already exists in Paseo when retrying, adopt it without calling create again.
+    failOnce = true;
+    const crashed = await createTaskAndLaunch(
+      fake.paseo,
+      async () => cfg,
+      tasksRoot,
+      { channel: "general", brief: "Recover live agent", later: false, from: "screen" },
+      hooks,
+    );
+    expect(crashed.lifecycle).toBe("starting");
+    expect(crashed.agentId).toBeTruthy();
+    const preExistingId = crashed.agentId!;
+    fake.agents.set(
+      preExistingId,
+      makeAgent({
+        id: preExistingId,
+        workspaceId: crashed.workspaceId!,
+        cwd: join(desksRoot, crashed.id),
+        provider: "claude",
+        model: "claude-haiku-4-5",
+        currentModeId: "auto",
+        labels: { "firstmate.role": "task", "firstmate.task": crashed.id },
+      }),
+    );
+    const createsBeforeAdopt = fake.createdAgents.length;
+    const adopted = await retryFailedTask(fake.paseo, async () => cfg, tasksRoot, crashed.id, hooks);
+    expect(adopted.lifecycle).toBe("open");
+    expect(adopted.agentId).toBe(preExistingId);
+    expect(fake.createdAgents).toHaveLength(createsBeforeAdopt);
+
+    // Delete a failed starting task.
+    failOnce = true;
+    const doom = await createTaskAndLaunch(
+      fake.paseo,
+      async () => cfg,
+      tasksRoot,
+      { channel: "general", brief: "Delete me", later: false, from: "screen" },
+      hooks,
+    );
+    expect(doom.lifecycle).toBe("starting");
+    expect(doom.error).not.toBeNull();
+    expect(existsSync(join(desksRoot, doom.id))).toBe(true);
+
+    const deleted = await deleteFailedTask(fake.paseo, async () => cfg, tasksRoot, doom.id, hooks);
+    expect(deleted.id).toBe(doom.id);
+    expect(existsSync(join(desksRoot, doom.id))).toBe(false);
+    expect(existsSync(deleted.trashed)).toBe(true);
+  });
+
+  it("changes model, sends question prompts, and logs user messages + turns + steps without duplicates", async () => {
+    const fake = makeFakePaseo();
+    const switched: string[] = [];
+    const tracker = new TaskActivityTracker();
+    const cfg = makeConfig({ tasksProvider: "claude/claude-sonnet-4-5", tasksModeId: "bypassPermissions" });
+    const hooks = {
+      createProjectDir: async () => "prj_tasks",
+      renameProjectDir: async () => {},
+      userHome: join(tempRoot, "no-user"),
+      markMessageLogged: (agentId: string, msgId: string) => tracker.markMessageLogged(agentId, msgId),
+      modelSwitcher: {
+        setModel: async (_agentId: string, modelId: string | null) => {
+          switched.push(`model:${modelId}`);
+        },
+        switchProvider: async (input: { provider: string; model: string | null }) => {
+          switched.push(`provider:${input.provider}/${input.model}`);
+        },
+      },
+    };
+
+    const task = await createTaskAndLaunch(
+      fake.paseo,
+      async () => cfg,
+      tasksRoot,
+      { channel: "general", brief: "Irrigation task", later: false, from: "screen" },
+      hooks,
+    );
+    const updated = await changeTaskAgentModel(
+      fake.paseo,
+      async () => cfg,
+      tasksRoot,
+      task.id,
+      "claude/claude-haiku-4-5",
+      hooks,
+    );
+    expect(switched).toEqual(["model:claude-haiku-4-5"]);
+    expect(updated.model).toBe("claude-haiku-4-5");
+
+    // Switching to a provider that does not offer explicit tasksModeId is refused.
+    await expect(
+      changeTaskAgentModel(
+        fake.paseo,
+        async () => cfg,
+        tasksRoot,
+        task.id,
+        "codex/gpt-5.4",
+        hooks,
+      ),
+    ).rejects.toThrow(/not offered/i);
+
+    await sendTaskAgentPrompt(fake.paseo, tasksRoot, task.id, "Use the drip line", hooks);
+    expect(fake.sent).toHaveLength(1);
+    const actionMsgId = (fake.sent[0]!.opts as { messageId: string }).messageId;
+
+    tracker.rememberAgent(task.agentId!, { "firstmate.role": "task", "firstmate.task": task.id });
+    const drained = vi.fn();
+    await tracker.recordTurnAfter({
+      paseo: fake.paseo,
+      tasksRoot,
+      agentId: task.agentId!,
+      turnId: "t1",
+      outcome: { kind: "completed" },
+      onCapacityChanged: drained,
+      readTurn: async () =>
+        [
+          { seqStart: 2, seqEnd: 2, turnId: "t1", item: { type: "user_message", text: "Use the drip line", clientMessageId: actionMsgId } },
+          { seqStart: 3, seqEnd: 3, turnId: "t1", item: { type: "user_message", text: "<paseo-system>worker done</paseo-system>" } },
+          { seqStart: 4, seqEnd: 4, turnId: "t1", item: { type: "todo", items: [{ text: "Size drip line", completed: true }] } },
+          { seqStart: 5, seqEnd: 5, turnId: "t1", item: { type: "assistant_message", text: "Drip line selected." } },
+        ] as unknown as TimelineEntry[],
+    });
+
+    expect(drained).toHaveBeenCalledTimes(1);
+    const shown = await runFmTasks(tasksRoot, ["task", "show", task.id, "--activity"]);
+    const activity = (shown.task as { activity: Array<Record<string, unknown>> }).activity;
+    const messageEvents = activity.filter((e) => e.type === "message");
+    expect(messageEvents).toHaveLength(1);
+    expect(messageEvents[0]!.text).toBe("Use the drip line");
+    const turnEvent = activity.find((e) => e.type === "turn")!;
+    expect(turnEvent.text).toBe("Drip line selected.");
+    expect(turnEvent.steps).toEqual([{ text: "Size drip line", status: "completed", detail: null }]);
+  });
+});

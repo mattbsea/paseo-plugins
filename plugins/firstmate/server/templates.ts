@@ -34,6 +34,7 @@ export const TEMPLATES = {
   projects: "data/projects.md",
   suggestions: "data/suggestions.md",
   suggestionsDismissed: "data/suggestions-dismissed.md",
+  taskCharter: "data/task-charter.md",
   watchesReadme: "watches/README.md",
   watchPr: "watches/pr-watch",
   crewModeChosen: "parts/crew-mode-chosen.md",

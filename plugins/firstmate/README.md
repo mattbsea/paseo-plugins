@@ -249,12 +249,18 @@ FirstMate's has changed. The first mate adds or changes a watch only when you sa
 On Paseo 0.22 or newer, a **Tasks** link sits beside FirstMate in the sidebar with a badge counting
 tasks in **Needs you** and **To review**. Tasks opens a list grouped by channel, with **New channel**,
 rename/edit/archive channel modals, channel filtering (showing the channel's purpose), title search,
-and a read-only task page over each task's folder (`brief.md`, `summary.md`, steps and updates from
-`activity.jsonl`, sibling tasks in the channel, and read-only previews of files under `files/`).
+an **Add a task…** bar at the bottom (channel chip, **Later** toggle, opens the created task right away),
+and a task page with clickable question answer buttons, **Start**, **Try again**, **Delete** (for
+failed starts), **Change model**, **Open in Paseo**, steps and updates from `activity.jsonl`, sibling
+tasks, read-only previews of files under `files/`, and an embedded live chat for open/paused/starting
+tasks (omitted on done, cancelled, and archived tasks). Each task agent runs in its own desk folder
+under a shared **FirstMate Tasks** project, receives `data/task-charter.md` through Paseo's open hook,
+and respects the **Tasks working at once** queue limit (FIFO automatic drain, skipping **Later** tasks).
+The Files view also adds a **Home / Tasks** toggle while keeping `fm-tasks`-owned record files read-only.
 
-Task creation, task agents, conversations, live workers, and moving tasks are not built yet; the
-existing FirstMate board and first mate behave as before. Polling never creates the tasks directory
-until you turn Tasks on or create a channel.
+Live task-worker tracking, Pause/Resume/Done/Cancel/Reopen controls, PR watches, moving tasks, and repo
+management are not built yet; the existing FirstMate board and first mate behave as before. Polling
+never creates the tasks directory until you turn Tasks on, add a channel, or add a task.
 
 The plugin reads and writes channel and task records through **`bin/fm-tasks`**:
 
@@ -289,8 +295,12 @@ word that it has been done, and `--runtime` passes in what is running.
 
 - **First mate** — which agent it is, and *Release* to forget it (the agent keeps running).
 - **Home directory** — where the first mate lives. It can be moved only while no first mate is aboard.
-- **Tasks directory** — where task channels and folders live (Paseo 0.22+). Empty means `tasks/` beside
-  the first mate's home; paths inside the home are refused so tasks never inherit its `AGENTS.md`.
+- **Tasks** (Paseo 0.22+) — **Tasks working at once** (whole number `>= 1`, default `3`), **Default model
+  for tasks** ("Same as the first mate" resolves freshly at each launch; when the first mate runs on
+  Cheapskate, each task launches directly on the model behind Cheapskate at that moment with no
+  automatic fallback), **Permission level for tasks** (refused on save and at launch if unsupported),
+  and **Tasks directory** (empty means `tasks/` beside the first mate's home; paths inside the home are
+  refused so tasks never inherit its `AGENTS.md`).
 - **Crew model and mode** — what every worker runs, unless you tell the first mate otherwise for a
   task. "Let the first mate choose" gives workers its own model.
 - **Agent tools** — Paseo's switch, described above.

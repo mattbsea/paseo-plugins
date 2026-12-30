@@ -245,33 +245,78 @@ async function stageAndReplace(
  * inside the home: outside it, lexically or through a symlink, missing, or a
  * folder.
  */
-async function homeFileOf(home: string, root: string, candidate: string): Promise<string | null> {
+async function rootFileOf(
+  root: string,
+  realRoot: string,
+  candidate: string,
+  allowRelative: boolean,
+): Promise<string | null> {
   let rel = candidate;
   if (isAbsolute(candidate)) {
-    const inside = [home, root].find((base) => isInside(base, candidate));
+    const inside = [root, realRoot].find((base) => isInside(base, candidate));
     if (inside === undefined) return null;
     rel = relative(inside, candidate);
+  } else if (!allowRelative) {
+    return null;
   }
   try {
-    const resolved = await resolveInHome(home, rel);
+    const resolved = await resolveInHome(root, rel);
     if (resolved.relative === "") return null;
     return (await stat(resolved.absolute)).isFile() ? resolved.relative : null;
   } catch {
-    // Outside the home, or not there: not a link, and not worth an error in a chat.
+    // Outside the root, or not there: not a link, and not worth an error in a chat.
     return null;
   }
 }
 
-/** Each of `candidates` that is a file in the home, mapped to the path the Files view opens it by. */
-export async function findFiles(home: string, candidates: readonly string[]): Promise<Record<string, string>> {
-  const root = await realpath(home);
-  const found = await Promise.all(candidates.map((candidate) => homeFileOf(home, root, candidate)));
+/** Each of `candidates` that is a file in the home (or an extra allowed root like `tasks`), mapped to the path the Files view opens it by. */
+export async function findFiles(
+  home: string,
+  candidates: readonly string[],
+  extraRoots: Readonly<Record<string, string>> = {},
+): Promise<Record<string, string>> {
+  const realHome = await realpath(home);
+  const resolvedExtras: Array<{ name: string; root: string; realRoot: string }> = [];
+  for (const [name, root] of Object.entries(extraRoots)) {
+    try {
+      resolvedExtras.push({ name, root, realRoot: await realpath(root) });
+    } catch {
+      // Extra root does not exist yet; skip.
+    }
+  }
   const files: Record<string, string> = {};
-  candidates.forEach((candidate, index) => {
-    const path = found[index];
-    if (path !== null && path !== undefined) files[candidate] = path;
-  });
+  await Promise.all(
+    candidates.map(async (candidate) => {
+      const inHome = await rootFileOf(home, realHome, candidate, true);
+      if (inHome !== null) {
+        files[candidate] = inHome;
+        return;
+      }
+      for (const extra of resolvedExtras) {
+        const inExtra = await rootFileOf(extra.root, extra.realRoot, candidate, false);
+        if (inExtra !== null) {
+          files[candidate] = `${extra.name}:${inExtra}`;
+          return;
+        }
+      }
+    }),
+  );
   return files;
+}
+
+const TASKS_READONLY_NAMES = new Set(["channel.md", "task.json", "log.md", "activity.jsonl", "brief.md", ".index.md"]);
+const TASKS_READONLY_TOP_DIRS = new Set([".moves", ".trash"]);
+
+/** Refuses direct edits to records owned by `fm-tasks` so it stays their single writer. */
+export function assertEditableTasksPath(path: string): void {
+  const rel = cleanRelative(path);
+  if (rel === "") throw new Error("The tasks folder itself is not a file.");
+  const parts = rel.split("/");
+  const top = parts[0] ?? "";
+  const base = parts[parts.length - 1] ?? "";
+  if (TASKS_READONLY_TOP_DIRS.has(top) || TASKS_READONLY_NAMES.has(base)) {
+    throw new Error(`"${rel}" is managed by FirstMate Tasks (fm-tasks) and cannot be edited here.`);
+  }
 }
 
 /** The home, which a launch creates; before that there is nothing to show, and saying so beats ENOENT. */
@@ -283,4 +328,15 @@ export async function requireHome(home: string): Promise<string> {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   throw new Error("The first mate's home does not exist yet. Launch the first mate, and it is created.");
+}
+
+/** The tasks root, once turned on; before that there is nothing to browse. */
+export async function requireTasksRoot(tasksRoot: string): Promise<string> {
+  try {
+    const info = await stat(tasksRoot);
+    if (info.isDirectory()) return tasksRoot;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  throw new Error("The tasks folder does not exist yet. Turn Tasks on first.");
 }

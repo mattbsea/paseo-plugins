@@ -19,22 +19,29 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 
-import { listHomeFiles, readHomeFile, writeHomeFile, type HomeEntry } from "../shared/files";
+import { listHomeFiles, readHomeFile, writeHomeFile, type FileRoot, type HomeEntry } from "../shared/files";
 import { relativeTime } from "./format";
+import { hostHasAgentChat } from "./host-chat";
 import { useKeyboardOverlap } from "./keyboard";
 import { isSaveKey, type WebKeyPressEvent } from "./keys";
 import { Markdown } from "./markdown";
 import { isDirty, markSaved, type OpenFile } from "./open-file";
-import { Banner, IconButton, MONOSPACE, errorText } from "./ui";
+import { Banner, IconButton, MONOSPACE, Segmented, errorText } from "./ui";
 import { FONT_SIZE, lineHeightFor } from "./type-scale";
 
 interface FilesMemory {
+  root: FileRoot;
   dir: string;
   open: OpenFile | null;
   preview: boolean;
 }
 
-let memory: FilesMemory = { dir: "", open: null, preview: false };
+let memory: FilesMemory = { root: "home", dir: "", open: null, preview: false };
+
+function parseRootRequest(raw: string): { root: FileRoot; path: string } {
+  if (raw.startsWith("tasks:")) return { root: "tasks", path: raw.slice("tasks:".length) };
+  return { root: "home", path: raw };
+}
 
 const LIST_QUERY = ["firstmate", "files", "list"] as const;
 
@@ -83,6 +90,7 @@ export function FilesView({
   const toast = useToast();
   const queryClient = useQueryClient();
 
+  const [root, setRootState] = useState<FileRoot>(memory.root);
   const [dir, setDirState] = useState(memory.dir);
   const [open, setOpenState] = useState<OpenFile | null>(memory.open);
   const [preview, setPreviewState] = useState(memory.preview);
@@ -95,6 +103,14 @@ export function FilesView({
   const editorPane = useRef<View>(null);
   const keyboard = useKeyboardOverlap(editorPane);
 
+  function setRoot(next: FileRoot): void {
+    memory = { ...memory, root: next, dir: "", open: null };
+    setRootState(next);
+    setDirState("");
+    setOpenState(null);
+    setError(null);
+    setNewName(null);
+  }
   function setDir(next: string): void {
     memory = { ...memory, dir: next };
     setDirState(next);
@@ -109,9 +125,9 @@ export function FilesView({
   }
 
   const listing = useQuery({
-    queryKey: [...LIST_QUERY, dir],
-    queryFn: () => list({ path: dir }),
-    // The first mate writes here; a slow poll keeps the list, and the open file, current.
+    queryKey: [...LIST_QUERY, root, dir],
+    queryFn: () => list({ root, path: dir }),
+    // The first mate and task agents write here; a slow poll keeps the list, and the open file, current.
     refetchInterval: 10_000,
   });
 
@@ -123,10 +139,11 @@ export function FilesView({
     else action();
   }
 
-  function load(path: string, options: { quiet?: boolean } = {}): void {
+  function load(path: string, options: { quiet?: boolean; targetRoot?: FileRoot } = {}): void {
+    const activeRoot = options.targetRoot ?? root;
     if (options.quiet !== true) setLoadingPath(path);
     setError(null);
-    read({ path })
+    read({ root: activeRoot, path })
       .then((result) => {
         if (result.content === null) {
           setOpen({
@@ -154,7 +171,7 @@ export function FilesView({
     const file = open;
     setSaving(true);
     setError(null);
-    write({ path: file.path, content: file.draft, expectedModifiedMs: file.modifiedMs, force })
+    write({ root, path: file.path, content: file.draft, expectedModifiedMs: file.modifiedMs, force })
       .then((result) => {
         // `memory.open`, not `file`: the captain may have typed on, or opened another file, since.
         const next = markSaved(memory.open, { path: file.path, content: file.draft, modifiedMs: result.modifiedMs });
@@ -177,7 +194,7 @@ export function FilesView({
     const name = newName?.trim() ?? "";
     if (name === "") return;
     const path = dir === "" ? name : `${dir}/${name}`;
-    write({ path, content: "", expectedModifiedMs: null, force: false })
+    write({ root, path, content: "", expectedModifiedMs: null, force: false })
       .then(() => {
         setNewName(null);
         void queryClient.invalidateQueries({ queryKey: LIST_QUERY });
@@ -199,9 +216,14 @@ export function FilesView({
   // Opens what was asked for, in its folder — after the captain's say on unsaved changes, like any open.
   useEffect(() => {
     if (request === null) return;
-    guarded(`open ${request.path}`, () => {
-      setDir(parentOf(request.path));
-      load(request.path);
+    const parsed = parseRootRequest(request.path);
+    guarded(`open ${parsed.path}`, () => {
+      if (parsed.root !== root) {
+        memory = { ...memory, root: parsed.root };
+        setRootState(parsed.root);
+      }
+      setDir(parentOf(parsed.path));
+      load(parsed.path, { targetRoot: parsed.root });
     });
     // Keyed on the ask alone, for the same reason as above.
   }, [request?.at]);
@@ -291,9 +313,23 @@ export function FilesView({
   const listPane = (
     <View style={styles.listPane}>
       <View style={styles.listHeader}>
+        {hostHasAgentChat ? (
+          <Segmented
+            theme={theme}
+            value={root}
+            options={[
+              { value: "home", label: "Home" },
+              { value: "tasks", label: "Tasks" },
+            ]}
+            onChange={(next) => {
+              if (next === root) return;
+              guarded(`switch to ${next}`, () => setRoot(next));
+            }}
+          />
+        ) : null}
         <View style={styles.crumbs}>
           <Pressable accessibilityRole="link" onPress={() => setDir("")}>
-            <Text style={dir === "" ? styles.crumbCurrent : styles.crumb}>home</Text>
+            <Text style={dir === "" ? styles.crumbCurrent : styles.crumb}>{root}</Text>
           </Pressable>
           {crumbs.map((part, index) => {
             const path = crumbs.slice(0, index + 1).join("/");

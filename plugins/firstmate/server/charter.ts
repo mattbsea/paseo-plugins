@@ -30,6 +30,10 @@ export interface CharterValues {
   crewProvider: string;
   /** Permission mode id for crewmates, or empty for the provider's default. */
   crewModeId: string;
+  /** Append the repository clones section (`templates/parts/repo-clones.md`) when enabled. */
+  useRepoClones?: boolean;
+  /** Absolute path to `bin/fm-tasks`, filled into the repository clones section. */
+  fmTasks?: string;
 }
 
 /** The plugin's own charter, as the home's copy starts: notes left out, placeholders unfilled. */
@@ -64,5 +68,9 @@ export async function renderCharter(values: CharterValues, charter?: string): Pr
     crewProviderRule,
     crewModeRule,
   });
-  return `${fill(agents, { charter: body.trim() }).trimEnd()}\n`;
+  const extra =
+    values.useRepoClones === true
+      ? `\n\n${(await part(TEMPLATES.repoClones, { home: values.home, fmTasks: values.fmTasks ?? "fm-tasks" })).trim()}`
+      : "";
+  return `${fill(agents, { charter: `${body.trim()}${extra}` }).trimEnd()}\n`;
 }

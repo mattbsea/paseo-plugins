@@ -33,7 +33,8 @@ compile time. This file covers only what is specific to `firstmate`.
 | `server/crew-seen.ts`         | Clears a crewmate's "finished" flag once a later first-mate turn has completed.            |
 | `server/watches.ts`           | The watch runner: the minute timer, runs, the queue, `<firstmate-watch>` notes, `watches.json`. |
 | `server/watch-service.ts`     | The runner wired to Paseo: the kept Paseo handle, delivery to the first mate, the on/off switch. |
-| `bin/fm-tasks`, `bin/fm_tasks/` | The Tasks command, in Python: records, moves, clones and the git safety rules. Nothing in the plugin calls it yet; see *Tasks records have one writer*. |
+| `bin/fm-tasks`, `bin/fm_tasks/` | The Tasks command, in Python: records, moves, clones and the git safety rules; called by `server/tasks/`. See *Tasks records have one writer*. |
+| `shared/tasks.ts`, `server/tasks/` | Tasks repository RPCs, `fm-tasks` runner, and `worktree.create.after` `repo-files/` copy, behind `useRepoClones`. |
 | `server/watch-files.ts`       | `watches/`: which files are watches, their `schedule:` line, seeding the built-ins.        |
 | `server/watch-schedule.ts`    | A crontab line → `Schedule`, and whether a local minute matches it. Pure.                  |
 | `server/watch-run.ts`         | One script run: its own process group, a timeout, stdout capped, stderr's tail.           |
@@ -822,9 +823,18 @@ all, so a lost connection keeps them; a failed send puts them back unless someth
 ## Tasks records have one writer: `fm-tasks`
 
 `channel.md`, `task.json`, `log.md` and `activity.jsonl` are written by `bin/fm-tasks` and nothing else.
-Server code that manages tasks runs the command; it does not write those files or re-implement a rule
+Server code that manages tasks runs the command (`server/tasks/fm-tasks.ts`, stripping `FIRSTMATE_HOME`
+and `FIRSTMATE_TASKS` from the child env); it does not write those files or re-implement a rule
 (state derivation, what counts as landed, how a move is undone). `summary.md`, `notes.md` and a task's
 `files/` belong to agents, and are read leniently.
+
+- **Repository clones are behind `config.useRepoClones` (default `false`).** While off, `prepareHome`
+  writes the unchanged charter and skips creating `repos/`, `repo-files/` and `backups/`, the
+  `firstmate.repos.*` RPCs refuse (and `list` returns `enabled: false`), and `worktree.create.after`
+  does nothing. While on, `templates/parts/repo-clones.md` is appended to `AGENTS.md`,
+  `worktree.create.after` copies `<home>/repo-files/<name>/` into new trusted worktrees of
+  `<home>/repos/<name>` (refusing symlinks and `.git`, never overwriting existing files), and
+  `legacyHomeMustStay` also protects a legacy home whose `repos/` holds clones.
 
 - **Paseo stays outside it.** The command takes facts it cannot know (`--runtime`, `--agents-idle`,
   `--quiet`, `--mover-stopped`) and never creates or stops anything in Paseo. `task done` and `cancel`

@@ -77,15 +77,17 @@ function legacyHomeMustStay(legacyHome: string): string | null {
   } else if (namesDirectory(config, legacyHome)) {
     return "the settings name it as the home; choose another there to move it";
   }
-  let clones: string[];
-  try {
-    clones = readdirSync(join(legacyHome, "projects")).filter((name) => !name.startsWith("."));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    clones = [];
-  }
-  if (clones.length > 0) {
-    return `projects/ holds clones Paseo knows by path (${clones.join(", ")}); to move it, move it by hand and name the new place as the home in the settings`;
+  for (const dir of ["projects", "repos"] as const) {
+    let clones: string[];
+    try {
+      clones = readdirSync(join(legacyHome, dir)).filter((name) => !name.startsWith("."));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      clones = [];
+    }
+    if (clones.length > 0) {
+      return `${dir}/ holds clones Paseo knows by path (${clones.join(", ")}); to move it, move it by hand and name the new place as the home in the settings`;
+    }
   }
   return null;
 }

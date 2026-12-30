@@ -246,9 +246,14 @@ FirstMate's has changed. The first mate adds or changes a watch only when you sa
 
 ## Tasks: the command
 
-`bin/fm-tasks` is the first piece of a Tasks feature: channels holding tasks as real folders, one
-repository list with one clone each, and task work in git worktrees. **The plugin does not use it yet**;
-there is no Tasks screen, and nothing changes for your first mate.
+`bin/fm-tasks` is the command behind the Tasks feature: channels holding tasks as real folders, one
+repository list with one clone each, and task work in git worktrees. There is still no Tasks screen.
+**Repository clones in `repos/`** are wired behind an opt-in setting (*Use repository clones in
+`repos/`*, off by default), so nothing about today's behaviour changes until you turn it on. When on,
+the plugin uses `data/projects.md` and clones under `repos/`, copies untracked files from
+`repo-files/<name>/` into each new trusted worktree through Paseo's `worktree.create.after` hook, and
+exposes `firstmate.repos.*` calls through `bin/fm-tasks` (including local-only landing under
+`repos/.locks/<name>` with a backup bundle at `backups/<name>.bundle`).
 
 It needs Python 3.11 or newer and git 2.38 or newer. You say where everything is, every time: there is no
 default location.
@@ -281,6 +286,9 @@ word that it has been done, and `--runtime` passes in what is running.
 
 - **First mate** — which agent it is, and *Release* to forget it (the agent keeps running).
 - **Home directory** — where the first mate lives. It can be moved only while no first mate is aboard.
+- **Use repository clones in `repos/`** — off by default, keeping the first mate on Paseo's project
+  list until migration. On uses `data/projects.md` with clones in `repos/`, copies `repo-files/<name>/`
+  into new worktrees, and lands local-only branches under a lock with a backup bundle.
 - **Crew model and mode** — what every worker runs, unless you tell the first mate otherwise for a
   task. "Let the first mate choose" gives workers its own model.
 - **Agent tools** — Paseo's switch, described above.

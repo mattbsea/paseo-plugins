@@ -11,7 +11,8 @@ read before you move.
 
 ### Added
 
-- **`bin/fm-tasks`**, a Python 3 command (standard library only, 3.11) for the coming Tasks feature: channels and tasks kept as folders, moving a task between channels with backup and rollback, one clone per repository with local-only landing and a backup bundle, and refusing to remove unfinished work. **Nothing in the plugin calls it yet**, so the plugin behaves as before. See *Tasks: the command* in `README.md`.
+- **`bin/fm-tasks`**, a Python 3 command (standard library only, 3.11) for the coming Tasks feature: channels and tasks kept as folders, moving a task between channels with backup and rollback, one clone per repository with local-only landing and a backup bundle, and refusing to remove unfinished work. See *Tasks: the command* in `README.md`.
+- **Repository clones, `repo-files/` and local-only safety behind a setting** (*Use repository clones in `repos/`*, off by default). While off, nothing about today's behaviour changes. While on, the plugin creates `repos/`, `repo-files/` and `backups/`, appends the repository-clones instructions to `AGENTS.md`, copies `repo-files/<name>/` into new trusted worktrees via `worktree.create.after`, and exposes `firstmate.repos.*` RPCs backed by `bin/fm-tasks` (locked fetch, locked local-only fast-forward landing to the approved commit with a backup bundle, leftovers inspection, and safe worktree checks/removal).
 
 ## [0.5.0-fork.2]
 

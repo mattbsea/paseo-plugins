@@ -252,6 +252,8 @@ export const FirstmateConfigSchema = z.object({
   crewModeId: z.string().default(""),
   /** Watch scripts the captain has switched off on the board, by file name. */
   disabledWatches: z.array(z.string()).default([]),
+  /** Use `data/projects.md` and clones under `repos/` instead of Paseo's project list; off until migration. */
+  useRepoClones: z.boolean().default(false),
 });
 export type FirstmateConfig = z.infer<typeof FirstmateConfigSchema>;
 
@@ -268,6 +270,7 @@ export const FirstmateConfigPatchSchema = z.object({
   crewProvider: z.string().optional(),
   crewModeId: z.string().optional(),
   disabledWatches: z.array(z.string()).optional(),
+  useRepoClones: z.boolean().optional(),
 });
 
 export const readConfig = defineRpc({

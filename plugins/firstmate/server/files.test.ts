@@ -283,6 +283,7 @@ describe("tasks root file helpers", () => {
     expect(() => assertEditableTasksPath("garden/channel.md")).toThrow(/fm-tasks/i);
     expect(() => assertEditableTasksPath(".index.md")).toThrow(/fm-tasks/i);
     expect(() => assertEditableTasksPath(".moves/demo-abcd.json")).toThrow(/fm-tasks/i);
+    expect(() => assertEditableTasksPath(".requests/req.json")).toThrow(/fm-tasks/i);
     expect(() => assertEditableTasksPath(".trash/old")).toThrow(/fm-tasks/i);
 
     const found = await findFiles(dir, [summaryPath, "AGENTS.md"], { tasks });

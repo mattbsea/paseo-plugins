@@ -149,6 +149,7 @@ export type TasksOverview = z.infer<typeof TasksOverviewSchema>;
 export const TaskDetailSchema = z.object({
   task: TaskListItemSchema,
   brief: z.string().nullable(),
+  channelNotes: z.string().nullable().optional(),
   steps: z.array(TaskStepSchema),
   updates: z.array(TaskUpdateRowSchema),
   files: z.array(TaskFileEntrySchema),

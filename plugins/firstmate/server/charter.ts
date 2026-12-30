@@ -30,6 +30,8 @@ export interface CharterValues {
   crewProvider: string;
   /** Permission mode id for crewmates, or empty for the provider's default. */
   crewModeId: string;
+  /** Absolute path of the tasks root when Paseo supports Tasks (0.22+). */
+  tasksRoot?: string;
 }
 
 /** The plugin's own charter, as the home's copy starts: notes left out, placeholders unfilled. */
@@ -46,13 +48,23 @@ async function part(path: TemplatePath, values: Record<string, string>): Promise
 export async function renderCharter(values: CharterValues, charter?: string): Promise<string> {
   const crewProvider = values.crewProvider.trim();
   const crewModeId = values.crewModeId.trim();
-  const [template, agents, crewProviderRule, crewModeRule] = await Promise.all([
+  const tasksRoot = values.tasksRoot?.trim() ?? "";
+  const [template, agents, crewProviderRule, crewModeRule, tasksPart] = await Promise.all([
     charter ?? pluginCharter(),
     readTemplate(TEMPLATES.agents),
     crewProvider === ""
       ? part(TEMPLATES.crewProviderOpen, {})
       : part(TEMPLATES.crewProviderChosen, { crewProvider }),
     crewModeId === "" ? part(TEMPLATES.crewModeOpen, {}) : part(TEMPLATES.crewModeChosen, { crewModeId }),
+    tasksRoot === ""
+      ? Promise.resolve("")
+      : part(TEMPLATES.tasks, {
+          home: values.home,
+          tasksRoot,
+          roleLabel: CREW_LABELS.role,
+          taskAgentRole: CREW_LABELS.taskAgentRole,
+          taskCrewRole: CREW_LABELS.taskCrewRole,
+        }),
   ]);
   const body = fill(template, {
     home: values.home,
@@ -64,5 +76,6 @@ export async function renderCharter(values: CharterValues, charter?: string): Pr
     crewProviderRule,
     crewModeRule,
   });
-  return `${fill(agents, { charter: body.trim() }).trimEnd()}\n`;
+  const extra = tasksPart.trim() === "" ? "" : `\n\n${tasksPart.trim()}`;
+  return `${fill(agents, { charter: `${body.trim()}${extra}` }).trimEnd()}\n`;
 }

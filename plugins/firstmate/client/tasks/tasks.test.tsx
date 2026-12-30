@@ -461,5 +461,33 @@ describe("TasksScreen", () => {
     expect(text).toContain("Tasks");
     expect(text).toContain("Plan the raised-bed irrigation");
     expect(text).toContain("Steps · 0 of 1");
+    expect(text).not.toContain("Channel notes");
+  });
+
+  it("renders read-only channel notes on TaskPage when channelNotes is present", () => {
+    mockState.overview = sampleOverview;
+    mockState.detail = {
+      task: sampleOverview.tasks[0]!,
+      brief: "Water the raised beds.",
+      channelNotes: "- Tap timer is on outlet 2.",
+      steps: [],
+      updates: [],
+      files: [],
+      agentArchived: false,
+    };
+    let tree!: ReturnType<typeof create>;
+    act(() => {
+      tree = create(
+        createElement(TasksScreen, {
+          theme: THEME,
+          layout: { compact: false, platform: "web" },
+          params: { id: "t-q" },
+          openScreen() {},
+        } as never),
+      );
+    });
+    const text = collectText(tree.toJSON());
+    expect(text).toContain("Channel notes · Garden");
+    expect(text).toContain("Tap timer is on outlet 2.");
   });
 });

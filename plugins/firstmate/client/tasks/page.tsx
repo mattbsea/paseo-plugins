@@ -496,6 +496,7 @@ export function TaskPage({
   const model = taskModelLabel(task);
   const summary = task.summary;
   const brief = detail?.brief?.trim() ?? "";
+  const channelNotes = detail?.channelNotes?.trim() ?? "";
   const goal = summary?.goal.trim() ?? "";
   const leadText = goal !== "" ? goal : brief;
   const hasSeparateBrief = goal !== "" && brief !== "" && brief !== goal;
@@ -695,6 +696,19 @@ export function TaskPage({
       </View>
     );
 
+  const channelNotesCard =
+    channelNotes === "" ? null : (
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Channel notes · {channelName}</Text>
+        <Markdown
+          source={channelNotes}
+          theme={theme}
+          fontSize={FONT_SIZE.small}
+          onOpenLink={(url) => void openExternalUrl(url).catch((caught: unknown) => toast.error(errorText(caught)))}
+        />
+      </View>
+    );
+
   const siblingsCard =
     siblings.length === 0 ? null : (
       <View style={styles.card}>
@@ -809,7 +823,7 @@ export function TaskPage({
       </View>
     );
 
-  const rightStack = [siblingsCard, filesCard].filter((card) => card !== null);
+  const rightStack = [channelNotesCard, siblingsCard, filesCard].filter((card) => card !== null);
   const detailsCards = (
     <>
       {leadText === "" ? null : <Text style={styles.lead}>{leadText}</Text>}
@@ -835,6 +849,7 @@ export function TaskPage({
       ) : (
         <>
           {stepsCard}
+          {channelNotesCard}
           {siblingsCard}
           {filesCard}
         </>

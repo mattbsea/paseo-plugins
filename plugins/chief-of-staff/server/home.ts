@@ -9,8 +9,9 @@
 import { lstat, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { renderAgents, type WorkerSettings } from "./charter";
 import { syncCharter } from "./charter-file";
-import { TEMPLATES, readTemplate, withoutNotes } from "./templates";
+import { TEMPLATES, readTemplate } from "./templates";
 
 const SYNCED_GUIDES = [
   TEMPLATES.setup,
@@ -78,7 +79,7 @@ export function emptyBoardJson(now: Date = new Date()): string {
   )}\n`;
 }
 
-export async function prepareHome(home: string): Promise<void> {
+export async function prepareHome(home: string, workers: WorkerSettings): Promise<void> {
   await assertNotRepositoryCopy(home);
   await mkdir(home, { recursive: true, mode: 0o700 });
   await mkdir(join(home, "playbooks"), { recursive: true });
@@ -88,7 +89,7 @@ export async function prepareHome(home: string): Promise<void> {
   await mkdir(join(home, "tools", "skills", "offload"), { recursive: true });
 
   const charter = await syncCharter(home);
-  await writeFile(join(home, "AGENTS.md"), `${withoutNotes(charter.template)}\n`, "utf8");
+  await writeFile(join(home, "AGENTS.md"), renderAgents(charter.template, workers), "utf8");
 
   for (const guide of SYNCED_GUIDES) {
     await writeFile(join(home, guide), await readTemplate(guide), "utf8");

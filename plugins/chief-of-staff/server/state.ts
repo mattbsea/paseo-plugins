@@ -6,7 +6,7 @@
 import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { AgentSummary, ChiefConfig, ChiefState } from "../shared/chief";
+import { CHIEF_LABELS, type AgentSummary, type ChiefConfig, type ChiefState } from "../shared/chief";
 import { boardCounts, loadBoard, visibleFields } from "./board";
 import { readCharterState } from "./charter-file";
 import { resolveHome } from "./config";
@@ -130,12 +130,22 @@ export async function loadChiefState(paseo: PaseoApi, config: ChiefConfig): Prom
     boardError = describe(error);
   }
 
+  let workers: AgentSummary[] = [];
+  try {
+    workers = (await listAgents(paseo))
+      .filter((agent) => agent.labels[CHIEF_LABELS.role] === CHIEF_LABELS.workerRole)
+      .map(summarizeAgent);
+  } catch (error) {
+    warnings.push(`The worker agents could not be listed: ${describe(error)}`);
+  }
+
   return {
     home,
     homeReady,
     setupNeeded,
     agentTools,
     chief: chief.agent === null ? null : summarizeAgent(chief.agent),
+    workers,
     chiefMissing: chief.missing,
     chiefInHome: chief.agent === null ? true : await sameDirectory(chief.agent.cwd, home),
     charterOutdated: homeReady && charter !== null && charter.outdated,

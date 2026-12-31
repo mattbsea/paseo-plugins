@@ -54,6 +54,10 @@ export const VisibleBoardItemSchema = z.object({
   options: z.array(z.string()).optional(),
   replies: z.array(VisibleReplySchema).optional(),
   original: VisibleOriginalSchema.optional(),
+  /** Where the item's agent works, for the Open in Paseo button. */
+  agentId: z.string().optional(),
+  workspaceId: z.string().optional(),
+  serverId: z.string().optional(),
 });
 export type VisibleBoardItem = z.infer<typeof VisibleBoardItemSchema>;
 
@@ -80,6 +84,9 @@ const ITEM_STRING_KEYS = [
   "ask",
   "link",
   "linkLabel",
+  "agentId",
+  "workspaceId",
+  "serverId",
 ] as const;
 
 const REPLY_STRING_KEYS = ["at", "text", "answer"] as const;

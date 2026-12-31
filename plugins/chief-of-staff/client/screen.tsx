@@ -416,6 +416,7 @@ export function ChiefScreen({ theme, layout, navigation }: PluginScreenProps) {
             theme={theme}
             now={Date.now()}
             busyName={watchBusyName}
+            navigation={navigation}
             onToggle={(name, enabled) => changeWatch(name, "toggle", enabled)}
             onRemove={(name) => changeWatch(name, "remove")}
           />
@@ -450,6 +451,8 @@ export function ChiefScreen({ theme, layout, navigation }: PluginScreenProps) {
       onToggleWatch={(name, enabled) => changeWatch(name, "toggle", enabled)}
       onRemoveWatch={(name) => changeWatch(name, "remove")}
       onOpenWatch={openFile}
+      workers={data.workers}
+      navigation={navigation}
       theme={theme}
       compact={compact}
       active={compact ? tab === "inbox" : rightPane === "inbox"}

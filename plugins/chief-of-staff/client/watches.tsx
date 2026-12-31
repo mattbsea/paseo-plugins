@@ -3,6 +3,7 @@
  * The script itself is edited in Files. Board notes about watches are a separate list.
  */
 import type { PluginTheme } from "@getpaseo/plugin";
+import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 
@@ -39,6 +40,7 @@ export function WatchScriptList({
   theme,
   now,
   busyName,
+  navigation,
   onToggle,
   onRemove,
   onOpenScript,
@@ -48,6 +50,7 @@ export function WatchScriptList({
   theme: PluginTheme;
   now: number;
   busyName: string | null;
+  navigation: PluginScreenProps["navigation"];
   onToggle: (name: string, enabled: boolean) => void;
   onRemove: (name: string) => void;
   onOpenScript?: ((name: string) => void) | undefined;
@@ -99,6 +102,7 @@ export function WatchScriptList({
           const when = watch.lastRunAt === null ? "" : relativeTime(watch.lastRunAt, now);
           const busy = busyName === watch.name;
           const confirmingThis = confirming === watch.name;
+          const agentId = watch.agentId;
           return (
             <View key={watch.name} style={styles.row}>
               <View style={styles.titleRow}>
@@ -130,6 +134,15 @@ export function WatchScriptList({
                 </Text>
               )}
               <View style={styles.actions}>
+                {navigation === undefined || agentId === null ? null : (
+                  <IconButton
+                    icon="ExternalLink"
+                    label="Open in Paseo"
+                    showLabel
+                    theme={theme}
+                    onPress={() => navigation.openAgent({ agentId })}
+                  />
+                )}
                 <IconButton
                   icon={watch.enabled ? "Pause" : "Play"}
                   label={watch.enabled ? "Pause" : "Resume"}

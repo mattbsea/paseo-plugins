@@ -277,3 +277,49 @@ describe("watch agent prompt and isolation", () => {
     rmSync(root, { recursive: true, force: true });
   });
 });
+
+describe("watch agent model and mode", () => {
+  const chief = { chiefProvider: "claude/opus", chiefModeId: "plan" };
+  const worker = { ...chief, workerProvider: "codex/gpt-5.4", workerModeId: "full-access" };
+
+  async function launched(config: Record<string, string>, header: Partial<LaunchRequest>) {
+    let created: { config: unknown } | null = null;
+    const api = {
+      workspaces: {
+        ref: () => ({
+          agents: {
+            create: async (options: { config: unknown }) => {
+              created = options;
+              return { id: "agent-1" };
+            },
+          },
+        }),
+      },
+    } as unknown as PaseoApi;
+    await paseoWatchAgents(api, ChiefConfigSchema.parse(config), "/nonexistent").createAgent("ws-1", {
+      watch: "w",
+      taskId: "t",
+      title: null,
+      repo: "/repo",
+      base: null,
+      task: null,
+      provider: null,
+      mode: null,
+      dropped: 0,
+      events: [],
+      ...header,
+    });
+    return (created as { config: unknown } | null)?.config;
+  }
+
+  it.each([
+    ["header over worker setting", worker, { provider: "x/y", mode: "m" }, { provider: "x/y", modeId: "m" }],
+    ["header without mode takes no configured mode", worker, { provider: "x/y" }, { provider: "x/y" }],
+    ["worker setting over the Chief", worker, {}, { provider: "codex/gpt-5.4", modeId: "full-access" }],
+    ["header mode over worker mode", worker, { mode: "m" }, { provider: "codex/gpt-5.4", modeId: "m" }],
+    ["worker without mode takes not the Chief's", { ...chief, workerProvider: "codex/gpt-5.4" }, {}, { provider: "codex/gpt-5.4" }],
+    ["no worker model falls back to the Chief", { ...chief, workerModeId: "stale" }, {}, { provider: "claude/opus", modeId: "plan" }],
+  ])("%s", async (_name, config, header, expected) => {
+    expect(await launched(config, header)).toEqual(expected);
+  });
+});

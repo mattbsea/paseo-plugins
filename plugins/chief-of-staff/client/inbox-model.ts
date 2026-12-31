@@ -10,6 +10,7 @@ import {
   type VisibleBoardItem,
   canonicalBoardItemJson,
 } from "../shared/board";
+import { CHIEF_LABELS, type AgentSummary } from "../shared/chief";
 import type { SortOrder } from "../shared/settings";
 
 export type PriorityLevel = "high" | "medium" | "low";
@@ -250,4 +251,46 @@ export function stripReplyPrefix(itemId: string, rawText: string): string {
   const trimmed = rawText.trim();
   if (trimmed.startsWith(prefix)) return trimmed.slice(prefix.length).trim();
   return trimmed;
+}
+
+/** Where "Open in Paseo" goes for a card; `agent` is set when the target is a live worker. */
+export type PaseoTarget =
+  | { readonly kind: "agent"; readonly agentId: string; readonly serverId?: string; readonly agent: AgentSummary | null }
+  | { readonly kind: "workspace"; readonly workspaceId: string; readonly serverId?: string };
+
+function workerTarget(candidates: readonly AgentSummary[]): PaseoTarget | null {
+  const [latest] = [...candidates].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  return latest === undefined ? null : { kind: "agent", agentId: latest.id, agent: latest };
+}
+
+/** Whether the note names the worker: its ID, an 8+ character prefix of it, or its workspace ID. */
+function noteNames(note: string): (worker: AgentSummary) => boolean {
+  const words = new Set(note.split(/[^A-Za-z0-9_-]+/));
+  const prefixes = (note.match(/(?<![A-Za-z0-9_])[0-9a-f]{8}[0-9a-f-]*(?![A-Za-z0-9_])/gi) ?? []).map((prefix) =>
+    prefix.toLowerCase(),
+  );
+  return (worker) =>
+    note.includes(worker.id) ||
+    prefixes.some((prefix) => worker.id.toLowerCase().startsWith(prefix)) ||
+    (worker.workspaceId !== null && words.has(worker.workspaceId));
+}
+
+/** The card's own `agentId`, then `workspaceId`, then a worker labelled for it, then one its note names. */
+export function resolvePaseoTarget(item: VisibleBoardItem, workers: readonly AgentSummary[]): PaseoTarget | null {
+  const server = item.serverId ? { serverId: item.serverId } : {};
+  if (item.agentId) {
+    const agent = workers.find((worker) => worker.id === item.agentId) ?? null;
+    return { kind: "agent", agentId: item.agentId, ...server, agent };
+  }
+  if (item.workspaceId) return { kind: "workspace", workspaceId: item.workspaceId, ...server };
+  const id = item.id ?? "";
+  const labelled =
+    id === ""
+      ? null
+      : workerTarget(
+          workers.filter(
+            (worker) => worker.labels[CHIEF_LABELS.task] === id || worker.labels[CHIEF_LABELS.watch] === id,
+          ),
+        );
+  return labelled ?? workerTarget(workers.filter(noteNames(item.note ?? "")));
 }

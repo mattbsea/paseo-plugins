@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { canonicalBoardItemJson, type VisibleBoard } from "../shared/board";
+import type { AgentSummary } from "../shared/chief";
 import {
   canReplyToItem,
   effectiveOptions,
@@ -11,6 +12,7 @@ import {
   normalizePriority,
   partitionBoard,
   priorityCounts,
+  resolvePaseoTarget,
   routineCounts,
   safeHttpUrl,
   sortWaitingItems,
@@ -131,5 +133,64 @@ describe("Decision Inbox model", () => {
     expect(safeHttpUrl("https://user:pass@example.com/secret")).toBeNull();
     expect(safeHttpUrl("javascript:alert(1)")).toBeNull();
     expect(safeHttpUrl("not a url")).toBeNull();
+  });
+});
+
+describe("resolvePaseoTarget", () => {
+  const worker = (id: string, patch: Partial<AgentSummary> = {}): AgentSummary => ({
+    id,
+    workspaceId: null,
+    title: null,
+    provider: "claude",
+    model: null,
+    status: "idle",
+    cwd: "/repo",
+    pendingPermissions: 0,
+    requiresAttention: false,
+    lastError: null,
+    updatedAt: "2027-01-08T09:00:00Z",
+    labels: {},
+    ...patch,
+  });
+  const labelled = worker("11111111-aaaa", { labels: { "chief-of-staff.task": "venue" } });
+  const newer = worker("22222222-bbbb", {
+    labels: { "chief-of-staff.watch": "venue" },
+    updatedAt: "2027-01-08T10:00:00Z",
+  });
+  const named = worker("ec8d0c8c-0ce3-4632", { workspaceId: "wks_abc123" });
+  const workers = [labelled, newer, named];
+
+  it("prefers the card's agentId, with the live worker when there is one", () => {
+    const item = { id: "venue", title: "T", agentId: named.id, workspaceId: "wks_other", serverId: "srv" };
+    expect(resolvePaseoTarget(item, workers)).toEqual({ kind: "agent", agentId: named.id, serverId: "srv", agent: named });
+    expect(resolvePaseoTarget({ title: "T", agentId: "gone" }, workers)).toEqual({
+      kind: "agent",
+      agentId: "gone",
+      agent: null,
+    });
+  });
+
+  it("then its workspaceId", () => {
+    const item = { id: "venue", title: "T", workspaceId: "wks_9", serverId: "srv" };
+    expect(resolvePaseoTarget(item, workers)).toEqual({ kind: "workspace", workspaceId: "wks_9", serverId: "srv" });
+  });
+
+  it("then the latest worker labelled with the card's ID", () => {
+    const item = { id: "venue", title: "T", note: `See ${named.id}` };
+    expect(resolvePaseoTarget(item, workers)).toMatchObject({ agentId: newer.id });
+    expect(resolvePaseoTarget(item, [labelled, named])).toMatchObject({ agentId: labelled.id });
+  });
+
+  it("then a worker the note names by ID, ID prefix or workspace", () => {
+    for (const note of [`Agent ${named.id}.`, "Agent ec8d0c8c is on it", "In (wks_abc123)."]) {
+      expect(resolvePaseoTarget({ title: "T", note }, workers)).toEqual({ kind: "agent", agentId: named.id, agent: named });
+    }
+  });
+
+  it("finds nothing for short prefixes, other workspaces or other words", () => {
+    for (const note of ["ec8d0c8", "wks_abc1234", "xec8d0c8c", "deadbeef"]) {
+      expect(resolvePaseoTarget({ id: "other", title: "T", note }, workers)).toBeNull();
+    }
+    expect(resolvePaseoTarget({ title: "T" }, workers)).toBeNull();
   });
 });

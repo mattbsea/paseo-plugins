@@ -90,14 +90,18 @@ async function readDelegation(home: string): Promise<string> {
   }
 }
 
-/** The header's provider, else the one the Chief of Staff runs on. */
+/**
+ * The header's provider, else the worker setting, else the one the Chief of Staff runs on. A configured
+ * mode belongs to its own provider, so it is never carried to another one.
+ */
 async function resolveProvider(
   paseo: PaseoApi,
   config: ChiefConfig,
   request: LaunchRequest,
 ): Promise<{ provider: string; modeId: string }> {
-  // The Chief's mode belongs to the Chief's provider, so it is not carried to another one.
   if (request.provider !== null) return { provider: request.provider, modeId: request.mode ?? "" };
+  const worker = config.workerProvider.trim();
+  if (worker !== "") return { provider: worker, modeId: request.mode ?? config.workerModeId.trim() };
   const modeId = request.mode ?? config.chiefModeId.trim();
   if (config.chiefProvider.trim() !== "") return { provider: config.chiefProvider.trim(), modeId };
   const id = config.chiefAgentId.trim();

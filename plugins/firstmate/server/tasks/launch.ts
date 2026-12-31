@@ -261,7 +261,7 @@ async function renameTasksProjectBestEffort(
   }
 }
 
-async function ensureDeskWorkspace(
+export async function ensureDeskWorkspace(
   paseo: PaseoApi,
   readConfig: () => Promise<FirstmateConfig>,
   desksRoot: string,

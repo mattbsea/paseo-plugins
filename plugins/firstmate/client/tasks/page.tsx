@@ -22,6 +22,7 @@ import {
   changeTaskModel,
   deleteTask,
   finishTask,
+  moveTask,
   pauseTask,
   readTaskFile,
   reopenTask,
@@ -57,7 +58,7 @@ import {
   updateTimeLabel,
 } from "./format";
 import { withAlpha } from "./icons";
-import { TaskMenuModal, TaskNoticeCard, remainingLines, type TaskMenuItem, type TaskNotice } from "./lifecycle";
+import { MoveToModal, TaskMenuModal, TaskNoticeCard, remainingLines, type TaskMenuItem, type TaskNotice } from "./lifecycle";
 import { TASKS_QUERY_KEY } from "./query";
 
 interface TaskPreviewTarget {
@@ -345,6 +346,7 @@ export function TaskPage({
   const sendPrompt = useRpc(sendTaskPrompt);
   const nudge = useRpc(nudgeTask);
   const pause = useRpc(pauseTask);
+  const move = useRpc(moveTask);
   const resume = useRpc(resumeTask);
   const finish = useRpc(finishTask);
   const cancel = useRpc(cancelTask);
@@ -363,6 +365,7 @@ export function TaskPage({
   const [modelModalOpen, setModelModalOpen] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const [notice, setNotice] = useState<TaskNotice | null>(null);
 
@@ -625,8 +628,10 @@ export function TaskPage({
     !agentArchived &&
     task.detail !== "agent gone";
 
+  const moving = task.lifecycle === "moving";
+  const canMove = !moving && !(task.lifecycle === "starting" && task.error === null);
   const canStart = task.lifecycle === "queued";
-  const canRetry = task.error !== null;
+  const canRetry = task.error !== null && !moving;
   const canDeleteFailed = task.lifecycle === "starting" && task.error !== null;
   const canNudge = task.stalled === true && task.lifecycle === "open" && !agentArchived;
   const canChangeModel = task.lifecycle !== "done" && task.lifecycle !== "cancelled" && task.lifecycle !== "moving";
@@ -657,7 +662,7 @@ export function TaskPage({
       onPress: () => setModelModalOpen(true),
     });
   }
-  if (openAgent !== null) {
+  if (!moving && openAgent !== null) {
     menuItems.push({
       key: "open",
       icon: "ExternalLink",
@@ -709,6 +714,13 @@ export function TaskPage({
         : null;
   const calloutTone = task.state === "to-review" ? theme.colors.statusSuccess : theme.colors.statusWarning;
   const updatedText = relativeTime(task.updatedAt);
+
+  function handleMove(slug: string): void {
+    runAction(move({ id: taskId, to: slug }), () => {
+      refreshAll();
+      toast.show(`Moving to #${slug}…`, { variant: "success" });
+    });
+  }
 
   function handleStart(): void {
     runAction(start({ id: taskId }), (res) => {
@@ -820,6 +832,17 @@ export function TaskPage({
       toast.show(`Sent "${label}".`, { variant: "success" });
     });
   }
+
+  const movingCard = moving ? (
+    <View style={styles.card}>
+      <Text style={styles.cardTitle}>Moving</Text>
+      <Text style={styles.muted}>
+        This task is moving to another channel. Its conversation and the buttons stay off until the move finishes or is
+        put back.
+      </Text>
+      {task.detail === null ? null : <Text style={styles.rowText}>{task.detail}</Text>}
+    </View>
+  ) : null;
 
   const calloutCard =
     calloutText !== null || canSendActions || canStart || canRetry || canDeleteFailed ? (
@@ -1287,6 +1310,16 @@ export function TaskPage({
             onPress={handleStart}
           />
         ) : null}
+        {canMove ? (
+          <IconButton
+            icon="ArrowRightLeft"
+            label="Move to…"
+            showLabel
+            theme={theme}
+            disabled={actionBusy}
+            onPress={() => setMoveOpen(true)}
+          />
+        ) : null}
         {canPause ? (
           <IconButton icon="Pause" label="Pause" showLabel theme={theme} disabled={actionBusy} onPress={handlePause} />
         ) : null}
@@ -1350,6 +1383,7 @@ export function TaskPage({
               />
             </View>
             {noticeCard}
+            {movingCard}
             {calloutCard}
             {stalledCard}
             {overviewExpanded ? (
@@ -1382,6 +1416,7 @@ export function TaskPage({
             </View>
           </View>
           {noticeCard}
+          {movingCard}
           {calloutCard}
           {stalledCard}
           {detailsCards}
@@ -1394,6 +1429,15 @@ export function TaskPage({
       )}
 
       <TaskMenuModal theme={theme} items={menuItems} open={menuOpen} onOpenChange={setMenuOpen} />
+      <MoveToModal
+        theme={theme}
+        channels={channels}
+        current={task.channel}
+        open={moveOpen}
+        busy={actionBusy}
+        onOpenChange={setMoveOpen}
+        onMove={handleMove}
+      />
       <TaskFileModal theme={theme} taskId={task.id} file={openFile} onClose={() => setOpenFile(null)} />
       <ChangeTaskModelModal
         theme={theme}

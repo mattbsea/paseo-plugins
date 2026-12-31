@@ -7,7 +7,7 @@ import { Icon, Modal } from "@getpaseo/plugin/client/react-native";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 
-import type { TaskRemaining } from "../../shared/tasks";
+import type { Channel, TaskRemaining } from "../../shared/tasks";
 import { FONT_SIZE, lineHeightFor } from "../type-scale";
 import { IconButton, MONOSPACE } from "../ui";
 import { withAlpha } from "./icons";
@@ -160,6 +160,97 @@ export function TaskNoticeCard({
         ))}
       </ScrollView>
     </View>
+  );
+}
+
+/** Picks a channel and confirms. The folder moves; the agent, desk, branches, and worktrees stay. */
+export function MoveToModal({
+  theme,
+  channels,
+  current,
+  open,
+  busy,
+  onOpenChange,
+  onMove,
+}: {
+  theme: PluginTheme;
+  channels: readonly Channel[];
+  current: string;
+  open: boolean;
+  busy: boolean;
+  onOpenChange: (open: boolean) => void;
+  onMove: (slug: string) => void;
+}) {
+  const [selected, setSelected] = useState<string | null>(null);
+  const colors = theme.colors;
+  const choices = channels.filter((channel) => !channel.archived && channel.slug !== current);
+
+  function close(): void {
+    setSelected(null);
+    onOpenChange(false);
+  }
+
+  function confirm(): void {
+    if (selected === null || busy) return;
+    const slug = selected;
+    close();
+    onMove(slug);
+  }
+
+  return (
+    <Modal
+      title="Move to…"
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) close();
+      }}
+    >
+      <Modal.Content contentContainerStyle={{ padding: 14, gap: 8 }}>
+        <Text style={{ color: colors.foreground, fontSize: FONT_SIZE.body, lineHeight: lineHeightFor(FONT_SIZE.body) }}>
+          The folder moves to this channel. The agent, its conversation, its desk, branches and worktrees stay.
+        </Text>
+        {choices.length === 0 ? (
+          <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.small }}>No other channel to move to.</Text>
+        ) : (
+          choices.map((channel) => {
+            const on = channel.slug === selected;
+            return (
+              <Pressable
+                key={channel.slug}
+                accessibilityRole="button"
+                accessibilityLabel={`Move to ${channel.name}`}
+                onPress={() => setSelected(channel.slug)}
+                style={{
+                  padding: 12,
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: on ? colors.accent : colors.border,
+                  backgroundColor: on ? withAlpha(colors.accent, "14") : colors.surface1,
+                  gap: 2,
+                }}
+              >
+                <Text style={{ color: colors.foreground, fontSize: FONT_SIZE.body, fontWeight: "500" }}>{channel.name}</Text>
+                <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.caption }}>#{channel.slug}</Text>
+              </Pressable>
+            );
+          })
+        )}
+        {choices.length === 0 ? null : (
+          <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, paddingTop: 6 }}>
+            <IconButton icon="X" label="Cancel" showLabel theme={theme} onPress={close} />
+            <IconButton
+              icon="ArrowRightLeft"
+              label="Move"
+              showLabel
+              tone="accent"
+              theme={theme}
+              disabled={selected === null || busy}
+              onPress={confirm}
+            />
+          </View>
+        )}
+      </Modal.Content>
+    </Modal>
   );
 }
 

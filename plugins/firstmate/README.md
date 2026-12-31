@@ -294,6 +294,7 @@ rest (**Change model**, **Open in Paseo**, and the ones that ask you to confirm)
 
 | Button | What it does |
 | --- | --- |
+| **Move to…** | Moves the task's folder to another channel that exists and is not archived. The id, agent, conversation, desk, branches, and worktrees stay. A queued, paused, or done task stays that way. While the move is in progress the composer and the other buttons are off. A failure before the folder is copied changes nothing; a failure after puts the folder back. |
 | **Pause** | Interrupts the running workers and the task agent, tells the agent to remove its heartbeat and write its summary, and frees its place under **Tasks working at once**. |
 | **Resume** | Tells the agent to carry on, or starts a new one if it is gone. Queued while the limit is reached. |
 | **Done** | Refused while anything is uncommitted or unlanded, or a worker is still working, with every such worktree and branch listed and nothing touched. Otherwise the agent gets a moment to write its last summary, the workers, their worktrees and the agent are archived, and the desk is removed. |
@@ -306,9 +307,8 @@ Nothing is ever forced: no worktree with uncommitted work is removed, and no bra
 branch counts as landed when its commits are in the repository's default branch (on `origin`, where it
 has one, fetched when Done finds something unlanded).
 
-Moving tasks and repo management screens are not built yet; the existing FirstMate board
-and first mate behave as before. Polling never creates the tasks directory until you turn Tasks on,
-add a channel, or add a task.
+Repo management screens are not built yet; the existing FirstMate board and first mate behave as
+before. Polling never creates the tasks directory until you turn Tasks on, add a channel, or add a task.
 
 The plugin reads and writes channel, task, and repository records through **`bin/fm-tasks`**:
 

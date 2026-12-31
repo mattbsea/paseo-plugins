@@ -48,6 +48,8 @@ Accepted request payloads (nothing else is accepted):
 - `{"action": "create-task", "channel": "<slug>", "title": "<short title>", "brief": "<full request and context>", "later": false, "from": "first-mate", "requesterAgentId": "<$PASEO_AGENT_ID>"}` (`channel` optional default `"general"`, `title` and `later` optional, `from` is `"first-mate"` or `"recurring"`; only a watch files `"recurring"`, see *Recurring tasks* below)
 - `{"action": "move-task", "id": "<task-id>", "to": "<dest-slug>", "requesterAgentId": "<$PASEO_AGENT_ID>"}`
 
+  The plugin moves that task's folder. The task keeps its id, agent, conversation, desk, branches, and worktrees. Anything that could not be judged (a shared note, a file left behind) is in the result, and in the note you receive.
+
 `done`, `cancel`, and `delete` are **not** accepted in `.requests/` — only the captain presses those
 buttons in Tasks.
 

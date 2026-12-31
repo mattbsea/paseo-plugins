@@ -28,6 +28,7 @@ import {
   finishTask as finishTaskRpc,
   initTasks as initTasksRpc,
   loadTasks as loadTasksRpc,
+  moveTask as moveTaskRpc,
   nudgeTask as nudgeTaskRpc,
   pauseTask as pauseTaskRpc,
   readTaskFile as readTaskFileRpc,
@@ -77,6 +78,7 @@ import {
   startQueuedTask,
 } from "./launch";
 import { cancelTask, deleteTask, finishTask, pauseTask, remainingWork, reopenTask, resumeTask } from "./lifecycle";
+import { beginTaskMove, moveTask, recoverMoves } from "./move";
 import { TaskNotifier } from "./notifications";
 import { withOpenTasks } from "./recurring";
 import {
@@ -1122,6 +1124,9 @@ export function registerTasks(
     markMessageLogged: (agentId: string, messageId: string) => activity.markMessageLogged(agentId, messageId),
   };
 
+  let recoveryStarted = false;
+  let recoveryDone: Promise<void> = Promise.resolve();
+
   async function drainQueue(paseo: PaseoApi): Promise<void> {
     const root = await tasksRoot();
     if (!(await rootExists(root))) return;
@@ -1138,13 +1143,56 @@ export function registerTasks(
     archiveChannel: archiveTaskChannel,
     collectRuntime,
     launchHooks,
-    onMoveTask: options.onMoveTask,
+    onMoveTask:
+      options.onMoveTask ??
+      (async (input) => {
+        await recoveryDone;
+        const outcome = await moveTask(input.paseo, readConfig, input.tasksRoot, input.id, input.to, launchHooks, {
+          notifyMate: false,
+        });
+        if (outcome.result !== "moved") {
+          return {
+            ok: false,
+            error: outcome.task.error ?? "The move was rolled back.",
+            id: input.id,
+            to: input.to,
+            result: outcome.result,
+            unjudged: outcome.unjudged,
+          };
+        }
+        return {
+          id: outcome.task.id,
+          to: outcome.task.channel,
+          from: outcome.from,
+          result: "moved",
+          unjudged: outcome.unjudged,
+          brought: outcome.brought,
+          task: outcome.task,
+        };
+      }),
   });
 
   const remember = (paseo: PaseoApi) => {
+    if (!recoveryStarted) {
+      recoveryStarted = true;
+      recoveryDone = (async () => {
+        try {
+          const root = await tasksRoot();
+          if (!(await rootExists(root))) return;
+          await recoverMoves(paseo, readConfig, root, launchHooks);
+        } catch (error) {
+          console.warn("[firstmate] could not recover an interrupted move:", error);
+        }
+      })();
+    }
     requests.remember(paseo);
     supervisor.remember(paseo);
   };
+
+  async function ready(paseo: PaseoApi): Promise<void> {
+    remember(paseo);
+    await recoveryDone;
+  }
 
   const offOpen = registerTaskOpenHook(server, readConfig, (agentId, labels) => {
     activity.rememberAgent(agentId, labels);
@@ -1196,7 +1244,7 @@ export function registerTasks(
   }
 
   server.handle(loadTasksRpc, async (_input, { paseo }) => {
-    remember(paseo);
+    await ready(paseo);
     const supported = await daemonSupportsTasks();
     const root = await tasksRoot();
     if (!supported) return loadTasksOverview(root, {}, false);
@@ -1230,7 +1278,7 @@ export function registerTasks(
   });
 
   server.handle(showTaskRpc, async ({ id }, { paseo }) => {
-    remember(paseo);
+    await ready(paseo);
     const runtime = await collectRuntime(paseo);
     const remote = await remoteHosts.snapshot(paseo);
     const root = await tasksRoot();
@@ -1300,6 +1348,11 @@ export function registerTasks(
   server.handle(deleteTaskRpc, async ({ id }, { paseo }) => {
     remember(paseo);
     return deleteTask(paseo, readConfig, await tasksRoot(), id, launchHooks);
+  });
+
+  server.handle(moveTaskRpc, async ({ id, to }, { paseo }) => {
+    await ready(paseo);
+    return beginTaskMove(paseo, readConfig, await tasksRoot(), id, to, launchHooks);
   });
 
   server.handle(pauseTaskRpc, async ({ id }, { paseo }) => {

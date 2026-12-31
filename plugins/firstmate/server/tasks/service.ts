@@ -93,6 +93,7 @@ import {
 import { CHANNEL_SLUG_RE, TaskRequestsProcessor, type MoveTaskHook } from "./requests";
 import { StallTracker } from "./stall";
 import { TaskSupervisor } from "./supervise";
+import { TaskBriefer } from "./briefing";
 import { TaskTitleSummarizer } from "./title";
 
 const MAX_TASK_FILES = 200;
@@ -472,6 +473,14 @@ function formatActivityText(event: Record<string, unknown>): string {
   }
   if (type === "nudge") {
     return "Nudged: nothing of this task was running.";
+  }
+  if (type === "briefing") {
+    if (event.action === "prepared") return "A briefing helper prepared the brief.";
+    if (event.action === "failed") {
+      const error = firstString(event.error);
+      return `No brief was prepared, so your words alone are the brief${error === null ? "." : `: ${error}`}`;
+    }
+    return "A briefing helper is preparing the brief.";
   }
   if (type === "brief") {
     return "Your first message became the brief.";
@@ -1111,6 +1120,8 @@ export function registerTasks(
     isSupported: daemonSupportsTasks,
     tasksRoot,
     listTaskAgents: listSweepAgents,
+    resumeBriefing: async (paseo, id) =>
+      briefer.resume({ paseo, readConfig, tasksRoot: await tasksRoot(), id, hooks: launchHooks }),
     async overview(root, agents) {
       const runtime = buildTaskRuntime(
         agents.filter((agent) => agent.labels[CREW_LABELS.role] === CREW_LABELS.taskRole),
@@ -1138,7 +1149,9 @@ export function registerTasks(
   }
 
   const titleSummarizer = new TaskTitleSummarizer();
+  const briefer = new TaskBriefer();
   const launchHooks: LaunchHooks = {
+    requestBriefing: (job) => briefer.request(job),
     collectRuntime,
     rootExists,
     markMessageLogged: (agentId: string, messageId: string) => activity.markMessageLogged(agentId, messageId),
@@ -1452,6 +1465,7 @@ export function registerTasks(
     prWatchWarning,
     stop() {
       titleSummarizer.stop();
+      briefer.stop();
       supervisor.stop();
       for (const off of offPermissions) off();
       stopRequests();

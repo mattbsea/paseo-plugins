@@ -25,6 +25,7 @@ export const CREW_LABELS = {
   taskCrewRole: "task-crew",
   taskMoverRole: "task-mover",
   taskTitlerRole: "task-titler",
+  taskBrieferRole: "task-briefer",
   task: "firstmate.task",
   kind: "firstmate.kind",
   project: "firstmate.project",

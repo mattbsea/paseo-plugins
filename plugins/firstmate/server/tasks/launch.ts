@@ -26,11 +26,13 @@ import { TEMPLATES, message, readTemplate, type TemplatePath } from "../template
 import { assertNoAncestorInstructionFiles } from "./ancestors";
 import { TASK_FALLBACK_SYSTEM_PROMPT, seedTaskCharter } from "./charter";
 import { FmTasksError, runFmTasks } from "./command";
+import { briefingState, logBriefing, readPreparedBrief } from "./briefing-records";
 import { captureFirstMessage } from "./first-message";
 import { isRealDirectory, refreshTasksIndex } from "./index-file";
 import {
   claudeTaskProviderOptions,
   parseProviderModel,
+  resolveBrieferModel,
   resolveTaskLaunchModel,
   type TaskModelOverride,
 } from "./model";
@@ -151,7 +153,20 @@ const defaultSwitcher: TaskModelSwitcher = {
   },
 };
 
+export interface BriefingJob {
+  paseo: PaseoApi;
+  readConfig: () => Promise<FirstmateConfig>;
+  tasksRoot: string;
+  id: string;
+  hooks: LaunchHooks;
+}
+
 export interface LaunchHooks {
+  /**
+   * Has a helper brief a task before its first agent starts, then starts it (`briefing.ts`).
+   * Without it, a task starts with the captain's words alone.
+   */
+  requestBriefing?: (job: BriefingJob) => void;
   createProjectDir?: (directoryPath: string) => Promise<string | null>;
   renameProjectDir?: (projectId: string, name: string) => Promise<void>;
   userHome?: string;
@@ -510,10 +525,32 @@ function pendingRelaunch(activity: unknown): "reopen" | "resume" | null {
   return pending;
 }
 
+/** What a new agent is briefed with: the prepared brief, or the captain's words where there is none. */
 async function readBrief(task: TaskListItem): Promise<string> {
+  const prepared = await readPreparedBrief(task.folder);
+  if (prepared !== null) return prepared;
   const brief = (await readFile(join(task.folder, "brief.md"), "utf8")).trim();
   if (brief === "") throw new Error(`Task ${task.id} has an empty brief.md.`);
   return brief;
+}
+
+/** Tells an agent waiting for the captain's first message what to start its briefing helper on. */
+async function writeBrieferJson(
+  paseo: PaseoApi,
+  config: FirstmateConfig,
+  deskPath: string,
+): Promise<void> {
+  try {
+    const model = await resolveBrieferModel(paseo, config);
+    await writeFile(
+      join(deskPath, "briefer.json"),
+      `${JSON.stringify({ provider: model.selection, modeId: model.modeId, thinkingOptionId: model.thinkingOptionId }, null, 2)}\n`,
+      "utf8",
+    );
+  } catch (error) {
+    // The agent then uses its own model.
+    console.warn("[firstmate] could not choose the briefing helper's model:", error);
+  }
 }
 
 /** Records a new agent id, then creates the agent with it in the task's desk. */
@@ -627,6 +664,24 @@ export async function launchStartingTaskUnlocked(
       return (await readTaskView(tasksRoot, id, await collectRuntime(paseo))).task;
     }
 
+    // A task with a written request and no agent yet is briefed first; it stays `starting` until then.
+    if (
+      hooks.requestBriefing !== undefined &&
+      !awaiting &&
+      task.agentId === null &&
+      task.pastAgentIds.length === 0 &&
+      briefingState(activity) !== "settled" &&
+      (await readPreparedBrief(task.folder)) === null
+    ) {
+      // Kept so the next look reuses this desk.
+      await safeRecordAgent(tasksRoot, id, { workspaceId: workspace.id });
+      if (briefingState(activity) === "none") await logBriefing(tasksRoot, id, "started");
+      hooks.requestBriefing({ paseo, readConfig, tasksRoot, id, hooks });
+      return (await readTaskView(tasksRoot, id, await collectRuntime(paseo))).task;
+    }
+
+    if (awaiting) await writeBrieferJson(paseo, config, deskPath);
+
     // Paseo's CreationService permanently claims every attempted agentId even when provider open fails
     // (`agent_id_conflict`). When `fetchAnyAgent` confirms no live agent exists, mint a fresh UUID;
     // `record-agent` moves the previous id to `pastAgentIds`. Live agents are adopted above.
@@ -685,6 +740,7 @@ async function restartTaskAgentUnlocked(
   if (task.error !== null) await runFmTasks(tasksRoot, ["task", "clear-error", id]);
 
   try {
+    if (awaiting) await writeBrieferJson(paseo, config, deskPath);
     const agentId = await createRecordedAgent(workspace, tasksRoot, task, resolved, prompt, hooks);
     await runFmTasks(tasksRoot, [
       "task",

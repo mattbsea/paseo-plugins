@@ -2,7 +2,7 @@
 
 The captain reopened task `{{id}}`. It had been closed: its earlier agent and workers are archived, and their worktrees may be gone while their `task/{{id}}` branches were kept. Read `./here.json` first.
 
-## The captain's request (`brief.md`)
+## The captain's request (`prepared-brief.md`, or `brief.md` where there is none)
 
 {{brief}}
 

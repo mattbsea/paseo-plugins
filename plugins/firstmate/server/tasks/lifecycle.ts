@@ -9,9 +9,10 @@ import { join, resolve } from "node:path";
 import { paseoHome } from "../data-dir";
 import { resolveDesksRoot, resolveHome } from "../config";
 import { sendSessionRequest } from "../daemon-session";
+import { listAgents } from "../fleet";
 import type { PaseoAgent, PaseoApi } from "../host-types";
 import { TEMPLATES } from "../templates";
-import { type FirstmateConfig } from "../../shared/fleet";
+import { CREW_LABELS, type FirstmateConfig } from "../../shared/fleet";
 import { type TaskListItem, type TaskRemaining } from "../../shared/tasks";
 import { assertNoAncestorInstructionFiles } from "./ancestors";
 import { FmTasksError, runFmTasks } from "./command";
@@ -296,6 +297,15 @@ async function archiveTaskAgents(ctx: Context, task: TaskListItem, warnings: str
     } catch (error) {
       warnings.push(`The task agent ${agentId} could not be archived: ${truncateError(error)}`);
     }
+  }
+  // A briefing helper still out, the plugin's or the task agent's, goes with the task.
+  try {
+    const briefers = await listAgents(ctx.paseo, {
+      labels: { [CREW_LABELS.role]: CREW_LABELS.taskBrieferRole, [CREW_LABELS.task]: ctx.id },
+    });
+    for (const briefer of briefers) await ctx.paseo.agents.ref(briefer.id).archive();
+  } catch (error) {
+    warnings.push(`A briefing helper could not be archived: ${truncateError(error)}`);
   }
 }
 

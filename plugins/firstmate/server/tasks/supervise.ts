@@ -24,6 +24,8 @@ export interface TaskSupervisorDependencies {
   stall: StallTracker;
   /** Records the brief of a task still waiting for its first message, if that has arrived. */
   captureBrief?: (paseo: PaseoApi, taskId: string) => Promise<unknown>;
+  /** Takes up the briefing of a task still waiting to start, if a restart cut it short. */
+  resumeBriefing?: (paseo: PaseoApi, taskId: string) => Promise<unknown>;
   notifier: TaskNotifier;
   everyMs?: number;
 }
@@ -108,6 +110,12 @@ export class TaskSupervisor {
       if (task.awaitingBrief !== true || task.lifecycle === "done" || task.lifecycle === "cancelled") continue;
       await this.deps.captureBrief?.(paseo, task.id)?.catch((error: unknown) => {
         console.warn(`[firstmate] could not record the brief of ${task.id}:`, error);
+      });
+    }
+    for (const task of tasks) {
+      if (task.lifecycle !== "starting" || task.error !== null || task.awaitingBrief === true) continue;
+      await this.deps.resumeBriefing?.(paseo, task.id)?.catch((error: unknown) => {
+        console.warn(`[firstmate] could not take up the briefing of ${task.id}:`, error);
       });
     }
     const unreadable = brokenTasks.map((task) => task.id);

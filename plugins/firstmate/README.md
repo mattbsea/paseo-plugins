@@ -274,6 +274,15 @@ The Files view also adds a **Home / Tasks** toggle while keeping `fm-tasks`-owne
 When Tasks is supported on Paseo 0.22+, the first mate's rendered charter gains a **Tasks** section (`templates/parts/tasks.md`): it reads `.index.md` (written atomically by the plugin whenever Tasks is initialized), offers once before creating a task without dispatching anything until you say yes, writes only channel `notes.md` (shown read-only on the task page) and `.requests/*.json` (reversible actions only; `done`, `cancel`, and `delete` stay button-only), includes **Needs you** and **To review** tasks in Bearings **Captain's Call**, and never prompts or archives task agents or their workers.
 `pr-watch` also checks the `prs:` line of every open task (`FIRSTMATE_TASKS`), routing each `@task <id>` section to that task's agent (or to the first mate when there is no live agent, while warning on the board and Tasks list if your edited `watches/pr-watch` predates Tasks). The plugin sends Paseo notifications (opening the task) when a task newly enters **Needs you** or **To review**, and nudges open `state: working` tasks once after 30 idle minutes before showing **stalled** with a **Nudge** button.
 
+**Every new task is briefed before its agent works.** A one-shot helper on the first mate's model reads your
+standing orders, `learnings.md`, `projects.md`, the channel's `notes.md` and the other tasks' summaries, and
+plans the task. The task folder's `prepared-brief.md` holds your request word for word, then **Context**,
+**Scope and out of scope**, **Definition of done** and **Open questions**; `brief.md` stays your words alone.
+A task you opened with **Add a task** has its agent make the helper on your first message. A task with a
+written brief reads as starting while the plugin runs the helper. It is made once: retrying, resuming,
+reopening or restarting reuses it, and later messages get none. If the helper fails or takes more than a few
+minutes, the agent starts from your words alone.
+
 **Suggested** and **Scheduled** follow the channels on the list. **Suggested** holds the same suggestions
 as the board: **Start** makes a task from one in the channel you are viewing (General when viewing all),
 under its label, and takes it off both lists; **Dismiss** takes it off as the board's trash button does.

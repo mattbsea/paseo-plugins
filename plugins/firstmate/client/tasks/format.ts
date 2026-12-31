@@ -322,3 +322,29 @@ export function taskStatusSubtitle(task: TaskListItem): string {
   if (task.detail) return `${label} · ${task.detail}`;
   return label;
 }
+
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/**
+ * A coming instant in the reader's local time: `today 09:00`, `tomorrow 09:00`, `Monday 09:00` within
+ * the week, then `12 Jan 09:00`, with the year when it is another one. Empty when it cannot be read.
+ */
+export function nextRunLabel(iso: string, now: number = Date.now()): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return "";
+  const today = new Date(now);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const time = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
+  // Calendar days apart, counted in UTC so a clock change cannot make one of them 23 hours.
+  const days = Math.round(
+    (Date.UTC(at.getFullYear(), at.getMonth(), at.getDate()) -
+      Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())) /
+      86_400_000,
+  );
+  if (days === 0) return `today ${time}`;
+  if (days === 1) return `tomorrow ${time}`;
+  if (days > 1 && days < 7) return `${WEEKDAYS[at.getDay()]} ${time}`;
+  const year = at.getFullYear() === today.getFullYear() ? "" : ` ${at.getFullYear()}`;
+  return `${at.getDate()} ${MONTHS[at.getMonth()]}${year} ${time}`;
+}

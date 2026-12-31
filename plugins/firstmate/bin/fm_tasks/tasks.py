@@ -74,11 +74,16 @@ def _full(store, limit, runtime, excluding=None):
     return _occupied(store, runtime, excluding) >= limit
 
 
-def create(store, channel, title, brief, created_from="screen", later=False, limit=None, runtime=None):
+def create(store, channel, title, brief, created_from="screen", later=False, limit=None, runtime=None, watch=None):
     channel_slug(channel)
     title = one_line(title, "title")
     if created_from not in records.CREATED_FROM:
         raise Invalid(f"--from must be one of {', '.join(records.CREATED_FROM)}")
+    if watch is not None:
+        if created_from != "recurring":
+            raise Invalid("--watch is only for --from recurring")
+        if not records.WATCH_NAME.fullmatch(watch):
+            raise Invalid("--watch must be a watch file name: letters, digits, dots, dashes and underscores")
     if not brief.strip():
         raise Invalid("the brief is empty")
     with store.lock():
@@ -110,7 +115,8 @@ def create(store, channel, title, brief, created_from="screen", later=False, lim
         temp = tempfile.mkdtemp(prefix=TEMP_PREFIX, dir=store.channel_dir(channel))
         try:
             write_text(os.path.join(temp, "brief.md"), brief.rstrip("\n") + "\n")
-            records.append_activity(temp, "created", {"from": created_from, "channel": channel}, at)
+            created = {"from": created_from, "channel": channel, **({"watch": watch} if watch else {})}
+            records.append_activity(temp, "created", created, at)
             store.write_task(temp, task)
             os.chmod(temp, 0o755)
             folder = store.path(channel, identifier)

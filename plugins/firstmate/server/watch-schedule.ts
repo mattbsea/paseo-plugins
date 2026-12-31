@@ -117,3 +117,42 @@ export function isDue(schedule: Schedule, at: Date): boolean {
   if (schedule.dayRestricted && schedule.weekdayRestricted) return day || weekday;
   return day && weekday;
 }
+
+/** How far ahead a next run is looked for: eight years, the longest `29 2 *` can be. */
+const SEARCH_YEARS = 8;
+
+/**
+ * The first minute after `after` the schedule fires in, or null when it never does (`0 0 30 2 *`).
+ * Skips whole months, days and hours that cannot match, so a yearly schedule costs no more than a
+ * frequent one.
+ */
+export function nextRun(schedule: Schedule, after: Date): Date | null {
+  let at = new Date(after.getTime());
+  at.setSeconds(0, 0);
+  at = new Date(at.getTime() + 60_000);
+  const limit = after.getFullYear() + SEARCH_YEARS;
+  while (at.getFullYear() <= limit) {
+    if (!schedule.months.has(at.getMonth() + 1)) {
+      at = new Date(at.getFullYear(), at.getMonth() + 1, 1);
+      continue;
+    }
+    const day = schedule.days.has(at.getDate());
+    const weekday = schedule.weekdays.has(at.getDay());
+    const dayMatches = schedule.dayRestricted && schedule.weekdayRestricted ? day || weekday : day && weekday;
+    if (!dayMatches) {
+      at = new Date(at.getFullYear(), at.getMonth(), at.getDate() + 1);
+      continue;
+    }
+    // Hours and minutes move by elapsed time, so a clock change cannot send the search backwards.
+    if (!schedule.hours.has(at.getHours())) {
+      at = new Date(at.getTime() + (60 - at.getMinutes()) * 60_000);
+      continue;
+    }
+    if (!schedule.minutes.has(at.getMinutes())) {
+      at = new Date(at.getTime() + 60_000);
+      continue;
+    }
+    return at;
+  }
+  return null;
+}

@@ -10,6 +10,8 @@ const mockState = vi.hoisted(() => ({
   calls: [] as Array<[string, unknown]>,
   rpc: (() => ({})) as (name: string, input: unknown) => unknown,
   replies: {} as Record<string, unknown>,
+  keyboardListeners: {} as Record<string, Set<(event: unknown) => void>>,
+  layoutAnimations: 0,
   paseo: {
     providers: {
       listAvailable: async () => ({ providers: [{ provider: "claude", available: true }] }),
@@ -33,7 +35,27 @@ vi.mock("react-native", () => {
     Pressable: host("Pressable"),
     ScrollView: host("ScrollView"),
     ActivityIndicator: host("ActivityIndicator"),
-    Keyboard: { addListener: () => ({ remove() {} }) },
+    Keyboard: {
+      addListener: (name: string, listener: (event: unknown) => void) => {
+        let bucket = mockState.keyboardListeners[name];
+        if (!bucket) {
+          bucket = new Set();
+          mockState.keyboardListeners[name] = bucket;
+        }
+        bucket.add(listener);
+        return {
+          remove() {
+            bucket?.delete(listener);
+          },
+        };
+      },
+    },
+    LayoutAnimation: {
+      configureNext() {
+        mockState.layoutAnimations += 1;
+      },
+      Types: { keyboard: "keyboard" },
+    },
     Platform: { OS: "ios", select: (options: Record<string, unknown>) => options.ios ?? options.default },
   };
 });
@@ -86,6 +108,7 @@ vi.mock("@tanstack/react-query", () => ({
 }));
 
 import { groupTasksList, nextRunLabel, otherChannelTasks, previewChannelSlug, taskWorkerDisplay } from "./format";
+import { TaskPage } from "./page";
 import { TasksScreen } from "./screen";
 import { TasksSidebarItem } from "./sidebar";
 
@@ -148,6 +171,8 @@ beforeEach(() => {
   mockState.calls = [];
   mockState.rpc = () => ({});
   mockState.replies = {};
+  mockState.keyboardListeners = {};
+  mockState.layoutAnimations = 0;
 });
 
 describe("Tasks pure formatting and grouping", () => {
@@ -1098,5 +1123,233 @@ describe("workers on other machines", () => {
     const display = taskWorkerDisplay(THEME, offline);
     expect(display).toMatchObject({ label: "offline", running: false, subtitle: "Waiting: laptop offline" });
     expect(taskWorkerDisplay(THEME, { ...offline, report: { state: "done", text: "pumped" } }).label).toBe("done");
+  });
+});
+
+describe("iOS keyboard and embedded AgentChat layout", () => {
+  const WINDOW_NODE = {
+    measureInWindow: (done: (x: number, y: number, w: number, h: number) => void) => done(0, 0, 400, 800),
+  };
+
+  function flattenStyle(style: unknown): Record<string, unknown> {
+    if (Array.isArray(style)) {
+      return Object.assign({}, ...style.filter(Boolean).map((entry) => flattenStyle(entry)));
+    }
+    if (style && typeof style === "object") return style as Record<string, unknown>;
+    return {};
+  }
+
+  function emitKeyboard(name: string, event: unknown): void {
+    for (const listener of [...(mockState.keyboardListeners[name] ?? [])]) {
+      listener(event);
+    }
+  }
+
+  const liveTask = task("t-kb", "garden", "Fix image paste clipping", {
+    agentId: "agent-live",
+    provider: "claude",
+    model: "claude-sonnet-4-5",
+    state: "working",
+    detail: "Investigating composer height",
+    summary: {
+      state: "working",
+      hold: null,
+      actions: [],
+      waitingOn: null,
+      prs: [],
+      repos: [{ name: "paseo-plugins", branch: "task/kb" }],
+      updated: "2026-12-30T14:00:00Z",
+      goal: "Keep AgentChat composer controls visible on iOS.",
+      now: "Verifying keyboard behavior.",
+      decisions: "",
+      forOtherTasks: "",
+    },
+  });
+
+  const liveOverview: TasksOverview = {
+    supported: true,
+    initialized: true,
+    tasksRoot: "/tasks",
+    channels: [
+      channel("garden", "Garden", { icon: "sprout", purpose: "Raised beds." }),
+      channel("general", "General", { icon: "inbox" }),
+    ],
+    tasks: [liveTask],
+    needsUser: 0,
+    brokenChannels: [],
+    brokenTasks: [],
+    suggestions: [],
+    scheduled: [],
+  };
+
+  const liveDetail: TaskDetail = {
+    task: liveTask,
+    brief: "Fix iOS keyboard layout.",
+    steps: [{ text: "Keep AgentChat stationary", status: "in_progress", detail: null }],
+    updates: [],
+    files: [],
+    workers: [],
+    agentArchived: false,
+  };
+
+  function findHostAncestor(
+    node: { parent: unknown; type: unknown; props: Record<string, unknown> },
+    type: string,
+  ): { parent: unknown; type: unknown; props: Record<string, unknown>; findByType: (t: unknown) => { props: Record<string, unknown> } } {
+    let cursor = node.parent as
+      | { parent: unknown; type: unknown; props: Record<string, unknown>; findByType: (t: unknown) => { props: Record<string, unknown> } }
+      | null;
+    while (cursor !== null) {
+      if (cursor.type === type) return cursor;
+      cursor = cursor.parent as typeof cursor;
+    }
+    throw new Error(`No host <${type}> ancestor found`);
+  }
+
+  function findTestIdViews(tree: ReturnType<typeof create>, testID: string) {
+    return tree.root.findAll((node) => node.type === ("View" as never) && node.props.testID === testID);
+  }
+
+  it("keeps TaskPage root unpadded, overlays detailsCards on iOS, skips LayoutAnimation, and folds details when the keyboard opens", () => {
+    mockState.overview = liveOverview;
+    mockState.detail = liveDetail;
+    let tree!: ReturnType<typeof create>;
+    act(() => {
+      tree = create(
+        createElement(TaskPage, {
+          theme: THEME,
+          compact: false,
+          taskId: liveTask.id,
+          channels: liveOverview.channels,
+          allTasks: liveOverview.tasks,
+          pollSeconds: 5,
+          onBack() {},
+          onSelectChannel() {},
+          onSelectTask() {},
+        } as never),
+        { createNodeMock: () => WINDOW_NODE },
+      );
+    });
+
+    const overlays = findTestIdViews(tree, "firstmate-task-details-overlay");
+    expect(overlays).toHaveLength(1);
+    const overlay = overlays[0]!;
+    expect(flattenStyle(overlay.props.style)).toMatchObject({
+      position: "absolute",
+      top: 0,
+      left: 0,
+      right: 0,
+      maxHeight: "78%",
+    });
+    expect(collectText(overlay)).toContain("Keep AgentChat composer controls visible on iOS.");
+    const chat = tree.root.findAll((node) => node.type === ("AgentChat" as never) && node.props.testID === "firstmate-task-chat")[0]!;
+    const chatArea = findHostAncestor(overlay, "View");
+    expect(chatArea).toBe(findHostAncestor(chat, "View"));
+    expect(flattenStyle(chatArea.props.style)).toMatchObject({
+      flex: 1,
+      minHeight: 0,
+      position: "relative",
+    });
+
+    const rootView = tree.root.findByType("View" as never);
+    expect(flattenStyle(rootView.props.style).paddingBottom).toBeUndefined();
+
+    act(() => {
+      emitKeyboard("keyboardWillChangeFrame", { endCoordinates: { screenY: 420 }, duration: 250 });
+    });
+
+    expect(flattenStyle(rootView.props.style).paddingBottom).toBeUndefined();
+    expect(mockState.layoutAnimations).toBe(0);
+    expect(findTestIdViews(tree, "firstmate-task-details-overlay")).toHaveLength(0);
+    const detailsBtn = button(tree, "Details");
+    expect(detailsBtn).toBeDefined();
+
+    act(() => {
+      detailsBtn!.props.onPress();
+    });
+    expect(findTestIdViews(tree, "firstmate-task-details-overlay")).toHaveLength(1);
+    act(() => tree.unmount());
+  });
+
+  it("pads TasksScreen listPane above the iOS keyboard without padding the outer screen or TaskPage", () => {
+    mockState.overview = liveOverview;
+    mockState.detail = liveDetail;
+
+    const findAddBar = (tree: ReturnType<typeof create>) => {
+      const input = tree.root
+        .findAllByType("TextInput" as never)
+        .find((node) => node.props.placeholder === "Add a task…")!;
+      return findHostAncestor(input, "View");
+    };
+    const findListPane = (tree: ReturnType<typeof create>) => findHostAncestor(findAddBar(tree), "View");
+
+    let compactTree!: ReturnType<typeof create>;
+    act(() => {
+      compactTree = create(
+        createElement(TasksScreen, {
+          theme: THEME,
+          layout: { compact: true, platform: "ios" },
+          params: {},
+          openScreen() {},
+        } as never),
+        { createNodeMock: () => WINDOW_NODE },
+      );
+    });
+
+    const addBar = findAddBar(compactTree);
+    expect(flattenStyle(addBar.props.style).flexShrink).toBe(0);
+
+    const listPane = findListPane(compactTree);
+    const listScroll = listPane.findByType("ScrollView" as never);
+    expect(flattenStyle(listScroll.props.style)).toMatchObject({ flex: 1, minHeight: 0 });
+    const screenRoot = compactTree.root.findByType("View" as never);
+
+    act(() => {
+      emitKeyboard("keyboardWillChangeFrame", { endCoordinates: { screenY: 460 }, duration: 250 });
+    });
+
+    expect(flattenStyle(listPane.props.style).paddingBottom).toBe(340);
+    expect(flattenStyle(screenRoot.props.style).paddingBottom).toBeUndefined();
+    expect(mockState.layoutAnimations).toBeGreaterThan(0);
+
+    act(() => {
+      emitKeyboard("keyboardWillHide", { duration: 250 });
+    });
+
+    expect(flattenStyle(listPane.props.style).paddingBottom).toBeUndefined();
+    act(() => compactTree.unmount());
+
+    mockState.layoutAnimations = 0;
+    let splitTree!: ReturnType<typeof create>;
+    act(() => {
+      splitTree = create(
+        createElement(TasksScreen, {
+          theme: THEME,
+          layout: { compact: false, platform: "ios" },
+          params: { id: liveTask.id },
+          openScreen() {},
+        } as never),
+        { createNodeMock: () => WINDOW_NODE },
+      );
+    });
+
+    const splitListPane = findListPane(splitTree);
+    const splitScreenRoot = splitTree.root.findByType("View" as never);
+    const splitTaskPageRoot = splitTree.root.findByType(TaskPage).findByType("View" as never);
+
+    act(() => {
+      emitKeyboard("keyboardWillChangeFrame", { endCoordinates: { screenY: 460 }, duration: 250 });
+    });
+
+    expect(flattenStyle(splitListPane.props.style).paddingBottom).toBe(340);
+    expect(flattenStyle(splitScreenRoot.props.style).paddingBottom).toBeUndefined();
+    expect(flattenStyle(splitTaskPageRoot.props.style).paddingBottom).toBeUndefined();
+
+    act(() => {
+      emitKeyboard("keyboardWillHide", { duration: 250 });
+    });
+
+    expect(flattenStyle(splitListPane.props.style).paddingBottom).toBeUndefined();
+    act(() => splitTree.unmount());
   });
 });

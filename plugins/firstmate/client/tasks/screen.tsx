@@ -8,11 +8,12 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc, useSettings, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 
 import { displaySettings } from "../../shared/settings";
 import { createTask, initTasks, setChannelArchived, type Channel, type TaskListItem } from "../../shared/tasks";
+import { useKeyboardOverlap } from "../keyboard";
 import { isSendKey, type WebKeyPressEvent } from "../keys";
 import { FONT_SIZE, lineHeightFor } from "../type-scale";
 import { Banner, IconButton, Spinner, errorText } from "../ui";
@@ -434,6 +435,7 @@ function AddTaskBar({
         paddingHorizontal: 14,
         paddingVertical: 10,
         gap: 8,
+        flexShrink: 0,
       }}
     >
       <TextInput
@@ -570,6 +572,8 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
   const setArchived = useRpc(setChannelArchived);
   const toast = useToast();
   const queryClient = useQueryClient();
+  const listPaneRef = useRef<View>(null);
+  const listKeyboard = useKeyboardOverlap(listPaneRef);
 
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(params.id ?? null);
   const [channelFilter, setChannelFilter] = useState<string | null>(null);
@@ -872,7 +876,11 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
         </View>
       </ScrollView>
     ) : (
-      <ScrollView contentContainerStyle={styles.scrollBody} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        style={{ flex: 1, minHeight: 0 }}
+        contentContainerStyle={styles.scrollBody}
+        keyboardShouldPersistTaps="handled"
+      >
         {tasksQuery.error !== null ? <Banner theme={theme} tone="danger" text={errorText(tasksQuery.error)} /> : null}
         {data.prWatchWarning ? <Banner theme={theme} tone="warning" text={data.prWatchWarning} /> : null}
         {data.brokenChannels.map((broken) => (
@@ -988,7 +996,10 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
     );
 
   const listPane = (
-    <View style={styles.listPane}>
+    <View
+      ref={listPaneRef}
+      style={[styles.listPane, listKeyboard > 0 ? { paddingBottom: listKeyboard } : null]}
+    >
       <View style={styles.header}>
         <Text style={styles.title}>Tasks</Text>
         {data?.supported === true && data.initialized ? (

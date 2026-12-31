@@ -70,6 +70,7 @@ describe("Decision Inbox model", () => {
       review: [{ id: "report", title: "May report" }],
       working: [{ id: "login", title: "Fix login" }],
       routines: [{ id: "check", title: "Regular check" }],
+      watches: [{ id: "pr-watch", title: "Pull requests" }],
       reminders: [{ id: "agenda", title: "Check agenda" }],
       handled: [{ id: "dupes", title: "Merged dupes" }],
     };
@@ -82,6 +83,7 @@ describe("Decision Inbox model", () => {
     expect(part.toRead).toHaveLength(1);
     expect(part.inProgress.map((e) => e.item.id)).toEqual(["headline", "login"]);
     expect(part.done.map((e) => e.item.id)).toEqual(["dupes"]);
+    expect(part.watches.map((e) => e.item.id)).toEqual(["pr-watch"]);
     expect(routineCounts(part.routines)).toEqual({ all: 2, reminders: 1, recurring: 1 });
     expect(filterRoutinesByKind(part.routines, "reminders").map((e) => e.item.id)).toEqual(["agenda"]);
     expect(filterRoutinesByKind(part.routines, "recurring").map((e) => e.item.id)).toEqual(["check"]);
@@ -105,6 +107,7 @@ describe("Decision Inbox model", () => {
       review: [{ id: "r1", title: "Weekly summary" }],
       working: [],
       routines: [],
+      watches: [],
       reminders: [],
       handled: [],
     };
@@ -118,6 +121,8 @@ describe("Decision Inbox model", () => {
     expect(canReplyToItem({ id: "bad id", title: "Bad" }, "waiting")).toBe(false);
     expect(canReplyToItem({ id: "x", title: "Routine" }, "routines")).toBe(false);
     expect(canReplyToItem({ id: "y", title: "Done" }, "handled")).toBe(false);
+    expect(canReplyToItem({ id: "pr-watch", title: "Pull requests" }, "watches")).toBe(false);
+    expect(effectiveOptions({ id: "pr-watch", title: "Pull requests" }, "watches")).toEqual([]);
     expect(effectiveOptions({ id: "r1", title: "Summary" }, "review")).toEqual(["Read"]);
     expect(effectiveOptions({ id: "r2", title: "Summary", options: ["Ack"] }, "review")).toEqual(["Ack"]);
 

@@ -29,6 +29,7 @@ Requires Paseo `>=0.22.4` on both the daemon and app.
   - `/offload [task]` — turn a recurring task into a private playbook under `playbooks/`.
 - **Command Center**: `Open Chief of Staff`, `Chief of Staff: run check`, `Chief of Staff: realign rules`, `Chief of Staff: offload recurring task`, and `Chief of Staff settings`.
 - **Keyboard shortcuts (web Inbox)**: `j`/`k` or `↑`/`↓` navigate items, `1`–`3` send option choices, `4` focuses the custom answer box, `n` jumps to the next decision, `?` toggles help.
+- **Watches**: the Decision Inbox **Watches** tab lists scripts in the home's `watches/` folder. Each script runs on the crontab schedule in its header, with no model. An agent starts only when the script prints something new. The same output again, empty output, a non-zero exit, or a timeout does not start one. Pause, resume, and remove live on that tab. See `templates/watches/README.md`.
 
 ## Private home folder
 
@@ -39,7 +40,8 @@ By default the Chief of Staff owns `$PASEO_HOME/plugin-data/chief-of-staff/home`
 | `AGENTS.md` | Rendered from `tools/charter.md` (user edits in `tools/charter.md` are preserved) |
 | `profile.md` | Goals, reach across Paseo agents, places to check, cadence, quiet hours, and board preferences |
 | `delegation.md` | Authority rules (`May do independently`, `Prepare for approval`, `Leave alone`, `Approved recipients`) |
-| `board.json` | Decision Inbox data (`waiting`, `review`, `working`, `routines`, `reminders`, `handled`) |
+| `board.json` | Decision Inbox data (`waiting`, `review`, `working`, `routines`, `watches`, `reminders`, `handled`) |
+| `watches/` | User scripts the plugin runs on a schedule. `watches/README.md` is the contract. Removing a watch moves the script to `watches/.removed/`. |
 | `log.md` | Timestamped check-in evidence log |
 | `playbooks/` | Private playbooks created with `/offload` |
 | `tools/` | Synced Paseo-adapted `SETUP.md`, `references/operating.md`, `skills/realign/SKILL.md`, and `skills/offload/SKILL.md` |
@@ -49,15 +51,15 @@ By default the Chief of Staff owns `$PASEO_HOME/plugin-data/chief-of-staff/home`
 `chief-of-staff` and `firstmate` are safe to run in parallel on the same Paseo daemon:
 
 - **Isolated storage:** State and home files live under `$PASEO_HOME/plugin-data/chief-of-staff/`, completely separate from `$PASEO_HOME/plugin-data/firstmate/`.
-- **No global lifecycle hooks:** `chief-of-staff` registers no `server.addHook(...)` interceptors, so it never alters or blocks FirstMate workspace, worktree, or agent operations.
+- **Lifecycle hooks only observe turns:** `agent.turn.before` and `agent.turn.after` remember a Paseo handle so a watch can start an agent, and try to deliver a waiting watch event after a turn. They return nothing and do not change workspace, worktree, or agent operations, including FirstMate's.
 - **Label & adoption isolation:** `listCandidates` hides and `adoptChief` refuses any agent carrying a `firstmate.role` label (`mate`, `crew`, `task`, `task-crew`) or `chief-of-staff.role=worker`. The seeded `AGENTS.md`, `tools/SETUP.md`, `tools/references/operating.md`, and `delegation.md` instruct the Chief of Staff never to prompt, interrupt, archive, or answer permissions for `firstmate.role` agents or write inside `plugin-data/firstmate/` or FirstMate worktrees.
-- **Worktree branch isolation:** Delegated Chief of Staff workers run in isolated git worktrees (`isolation: "worktree"`) on branch prefix `cos/<id>` (never `fm/*`, `task/*`, or a primary checkout) with labels `{"chief-of-staff.role": "worker", "chief-of-staff.task": "<id>"}`.
+- **Worktree branch isolation:** Delegated Chief of Staff workers, including ones a watch starts, run in isolated git worktrees (`isolation: "worktree"`) on branch prefix `cos/<id>` (never `fm/*`, `task/*`, or a primary checkout) with labels `{"chief-of-staff.role": "worker", "chief-of-staff.task": "<id>"}`. A watch agent also carries `chief-of-staff.watch` set to the script name. Its prompt includes `delegation.md`. Script output is quoted as untrusted evidence.
 
 ## `board.json` compatibility & privacy
 
-The daemon validates `board.json` as a regular (non-symlink) UTF-8 JSON file with a `waiting` array, string `title` on every item, and unique non-empty string IDs across all six lists. Only these fields are sent to the app: `id`, `priority`, `title`, `note`, `since`, `due`, `pick`, `ask`, `link`, `linkLabel`, `options`, `replies` (`at`, `text`, `answer`), and `original` (`title`, `note`, `ask`, only when `replies` is present).
+The daemon validates `board.json` as a regular (non-symlink) UTF-8 JSON file with a `waiting` array, string `title` on every item, and unique non-empty string IDs across all seven lists. A file written before `watches` existed still loads: a missing list becomes empty. Only these fields are sent to the app: `id`, `priority`, `title`, `note`, `since`, `due`, `pick`, `ask`, `link`, `linkLabel`, `options`, `replies` (`at`, `text`, `answer`), and `original` (`title`, `note`, `ask`, only when `replies` is present).
 
-Answers sent from the Decision Inbox verify the card still matches a replyable list (`waiting`, `review`, `working`, or `reminders`; never `routines` or `handled`), strip any duplicate `Board <id>: ` prefix, enforce `1..4000` characters with no control characters, and deliver `Board <id>: <answer>` with `activeTurnBehavior: "steer"`.
+Answers sent from the Decision Inbox verify the card still matches a replyable list (`waiting`, `review`, `working`, or `reminders`; never `routines`, `watches`, or `handled`), strip any duplicate `Board <id>: ` prefix, enforce `1..4000` characters with no control characters, and deliver `Board <id>: <answer>` with `activeTurnBehavior: "steer"`.
 
 ## Development
 

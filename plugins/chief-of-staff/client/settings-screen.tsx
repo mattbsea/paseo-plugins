@@ -104,7 +104,7 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
           title="Home folder"
           info={
             <Text style={styles.note}>
-              Private folder holding profile.md, delegation.md, board.json, log.md, playbooks/, and tools/. Release
+              Private folder holding profile.md, delegation.md, board.json, log.md, playbooks/, watches/, and tools/. Release
               the active Chief of Staff before moving it.
             </Text>
           }

@@ -10,6 +10,7 @@ export const BOARD_LISTS = [
   "review",
   "working",
   "routines",
+  "watches",
   "reminders",
   "handled",
 ] as const;
@@ -62,6 +63,7 @@ export const VisibleBoardSchema = z.object({
   review: z.array(VisibleBoardItemSchema),
   working: z.array(VisibleBoardItemSchema),
   routines: z.array(VisibleBoardItemSchema),
+  watches: z.array(VisibleBoardItemSchema),
   reminders: z.array(VisibleBoardItemSchema),
   handled: z.array(VisibleBoardItemSchema),
 });

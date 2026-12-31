@@ -64,6 +64,8 @@ describe("templates parity and home preparation", () => {
     expect(existsSync(join(home, "log.md"))).toBe(true);
     expect(existsSync(join(home, "icon.svg"))).toBe(true);
     expect(existsSync(join(home, "playbooks"))).toBe(true);
+    expect(existsSync(join(home, "watches", "README.md"))).toBe(true);
+    expect(JSON.parse(readFileSync(join(home, "board.json"), "utf8")).watches).toEqual([]);
     expect(existsSync(join(home, "tools", "SETUP.md"))).toBe(true);
     expect(existsSync(join(home, "tools", "references", "operating.md"))).toBe(true);
     expect(existsSync(join(home, "tools", "skills", "realign", "SKILL.md"))).toBe(true);

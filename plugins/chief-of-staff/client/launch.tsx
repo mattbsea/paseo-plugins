@@ -106,8 +106,8 @@ export function LaunchPanel({
           decisions into the Inbox beside your chat.
         </Text>
         <Text style={styles.muted}>
-          Private home: {shortPath(home, 72)}. Launching seeds profile.md, delegation.md, board.json, log.md, and
-          tools/ there without overwriting existing notes. Change the folder in Chief of Staff settings.
+          Private home: {shortPath(home, 72)}. Launching seeds profile.md, delegation.md, board.json, log.md,
+          watches/, and tools/ there without overwriting existing notes. Change the folder in Chief of Staff settings.
         </Text>
       </View>
 

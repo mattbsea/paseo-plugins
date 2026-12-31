@@ -24,6 +24,7 @@ const SEEDED_RECORDS = [
   TEMPLATES.delegation,
   TEMPLATES.log,
   TEMPLATES.icon,
+  TEMPLATES.watchesReadme,
 ] as const;
 
 async function entryExists(path: string): Promise<boolean> {
@@ -68,6 +69,7 @@ export function emptyBoardJson(now: Date = new Date()): string {
       review: [],
       working: [],
       routines: [],
+      watches: [],
       reminders: [],
       handled: [],
     },
@@ -80,6 +82,7 @@ export async function prepareHome(home: string): Promise<void> {
   await assertNotRepositoryCopy(home);
   await mkdir(home, { recursive: true, mode: 0o700 });
   await mkdir(join(home, "playbooks"), { recursive: true });
+  await mkdir(join(home, "watches"), { recursive: true });
   await mkdir(join(home, "tools", "references"), { recursive: true });
   await mkdir(join(home, "tools", "skills", "realign"), { recursive: true });
   await mkdir(join(home, "tools", "skills", "offload"), { recursive: true });

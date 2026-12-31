@@ -617,6 +617,12 @@ function AddTaskBar({
   );
 }
 
+/** A screen param, or null when the route omitted it. `openScreen` pushes a new Tasks screen, so anything that must survive that lives here, not only in state. */
+function screenParam(params: PluginScreenProps["params"], key: string): string | null {
+  const value = params[key];
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
 export function TasksScreen({ theme, layout, params, openScreen, navigation }: PluginScreenProps) {
   const compact = layout.compact;
   const display = useSettings(displaySettings);
@@ -629,8 +635,8 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
   const listPaneRef = useRef<View>(null);
   const listKeyboard = useKeyboardOverlap(listPaneRef);
 
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(params.id ?? null);
-  const [channelFilter, setChannelFilter] = useState<string | null>(null);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(screenParam(params, "id"));
+  const [channelFilter, setChannelFilter] = useState<string | null>(screenParam(params, "channel"));
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [filterModalOpen, setFilterModalOpen] = useState(false);
@@ -641,18 +647,29 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
   const [screenWidth, setScreenWidth] = useState(0);
 
   useEffect(() => {
-    setSelectedTaskId(params.id ?? null);
+    setSelectedTaskId(screenParam(params, "id"));
   }, [params.id]);
+
+  useEffect(() => {
+    setChannelFilter(screenParam(params, "channel"));
+  }, [params.channel]);
 
   const refresh = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: TASKS_QUERY_KEY });
   }, [queryClient]);
 
+  function openTasks(next: { id?: string | null; channel?: string | null }): void {
+    if (typeof openScreen !== "function") return;
+    const route: Record<string, string> = {};
+    if (next.id) route.id = next.id;
+    if (next.channel) route.channel = next.channel;
+    openScreen(Object.keys(route).length > 0 ? { screenId: TASKS_SCREEN_ID, params: route } : { screenId: TASKS_SCREEN_ID });
+  }
+
   function selectTask(id: string | null): void {
     setSelectedTaskId(id);
-    if (typeof openScreen === "function") {
-      openScreen({ screenId: TASKS_SCREEN_ID, ...(id === null ? {} : { params: { id } }) });
-    }
+    // Keep the channel: this push replaces the screen, and the filter would otherwise reset to All.
+    openTasks({ id, channel: channelFilter });
   }
 
   function toggleDone(slug: string): void {
@@ -706,7 +723,8 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
   /** The task page's channel name: back to the list, showing that channel. */
   function showChannelTasks(slug: string): void {
     setChannelFilter(slug);
-    selectTask(null);
+    setSelectedTaskId(null);
+    openTasks({ id: null, channel: slug });
   }
 
   const showSplit = !compact && selectedTaskId !== null && (screenWidth === 0 || screenWidth >= 760);

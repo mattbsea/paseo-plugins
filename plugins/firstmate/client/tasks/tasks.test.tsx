@@ -695,10 +695,17 @@ describe("TasksScreen", () => {
           .props.onPress();
       });
 
-      expect(opened).toEqual([{ screenId: "tasks" }]);
+      expect(opened).toEqual([{ screenId: "tasks", params: { channel: "garden" } }]);
       expect(button(tree, "Task actions")).toBeUndefined();
       expect(button(tree, "Filter channels, currently Garden")).toBeDefined();
       expect(collectText(tree.toJSON())).not.toContain("Read the meter");
+
+      // openScreen pushes a new Tasks screen, so the filter has to come back from params.
+      act(() => tree.unmount());
+      const again = renderScreen(compact, { channel: "garden" });
+      expect(button(again.tree, "Filter channels, currently Garden")).toBeDefined();
+      expect(collectText(again.tree.toJSON())).not.toContain("Read the meter");
+      act(() => again.tree.unmount());
     });
 
     it.each([

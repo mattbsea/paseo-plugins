@@ -46,7 +46,8 @@ export async function renderTaskCharter(input: {
   }
   const stripped = raw === null ? "" : withoutNotes(raw);
   const template = stripped === "" ? withoutNotes(await readTemplate(TEMPLATES.taskCharter)) : stripped;
-  return fill(template, {
+  // Appended rather than written into the charter: a home's copy is seeded once and then left alone.
+  return fill(`${template}\n\n${withoutNotes(await readTemplate(TEMPLATES.taskFirstMessage))}`, {
     id: input.taskId,
     home: input.home,
     root: dirname(input.home),

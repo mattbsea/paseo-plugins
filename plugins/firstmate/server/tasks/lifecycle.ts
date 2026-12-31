@@ -15,6 +15,7 @@ import { type FirstmateConfig } from "../../shared/fleet";
 import { type TaskListItem, type TaskRemaining } from "../../shared/tasks";
 import { assertNoAncestorInstructionFiles } from "./ancestors";
 import { FmTasksError, runFmTasks } from "./command";
+import { captureFirstMessage } from "./first-message";
 import {
   deleteFailedTask,
   fetchAnyAgent,
@@ -330,6 +331,13 @@ async function interrupt(ctx: Context, agentId: string, label: string, warnings:
   }
 }
 
+/** Pause and Done speak to the agent, which a task that was never sent a message must not hear first. */
+async function requireRequest(ctx: Context, verb: string): Promise<void> {
+  if (await captureFirstMessage(ctx.paseo, ctx.readConfig, ctx.tasksRoot, ctx.id, ctx.hooks)) {
+    throw new Error(`Cannot ${verb} a task that has not been sent a message yet. Delete or cancel it instead.`);
+  }
+}
+
 async function liveTaskAgent(ctx: Context, task: TaskListItem): Promise<PaseoAgent | null> {
   if (task.agentId === null) return null;
   const agent = await fetchAnyAgent(ctx.paseo, task.agentId);
@@ -363,6 +371,7 @@ export async function pauseTask(
   const warnings: string[] = [];
   const task = await withTaskLock(tasksRoot, async () => {
     const before = await requireLifecycle(ctx, ["open"], "pause");
+    await requireRequest(ctx, "pause");
     // Recorded first, so a finish notification arriving now already finds the task paused.
     await runFmTasks(tasksRoot, ["task", "pause", id]);
 
@@ -520,6 +529,7 @@ export async function finishTask(
   finishing.add(key);
   const warnings: string[] = [];
   try {
+    await requireRequest(ctx, "finish");
     const home = resolveHome(await readConfig());
     // Nothing is touched, and the agent is not asked anything, unless the task could close.
     const first = await withTaskLock(tasksRoot, () => checkDone(ctx, home, { fetch: true }));
@@ -552,6 +562,8 @@ export async function cancelTask(
   const ctx = context(paseo, readConfig, tasksRoot, id, hooks);
   const warnings: string[] = [];
   const kept: CancelResult["kept"] = [];
+  // A request sent moments ago is recorded before the agent that holds it is archived.
+  await captureFirstMessage(paseo, readConfig, tasksRoot, id, hooks);
   const task = await withTaskLock(tasksRoot, async () => {
     const before = await requireLifecycle(ctx, ["queued", "starting", "open", "paused"], "cancel");
     const home = resolveHome(await readConfig());

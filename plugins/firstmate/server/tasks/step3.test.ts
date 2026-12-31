@@ -10,15 +10,18 @@ import { TaskActivityTracker, readTaskTurnEntries, turnEntriesFor } from "./acti
 import { assertNoAncestorInstructionFiles, findAncestorInstructionFiles } from "./ancestors";
 import { TASK_FALLBACK_SYSTEM_PROMPT, registerTaskOpenHook, renderTaskCharter, seedTaskCharter } from "./charter";
 import { runFmTasks } from "./command";
+import { captureFirstMessage } from "./first-message";
 import {
   changeTaskAgentModel,
   createTaskAndLaunch,
   deleteFailedTask,
   drainTaskQueue,
+  restartTaskAgent,
   retryFailedTask,
   sendTaskAgentPrompt,
   startQueuedTask,
 } from "./launch";
+import { finishTask, pauseTask } from "./lifecycle";
 import {
   claudeTaskProviderOptions,
   parseProviderModel,
@@ -383,7 +386,8 @@ describe("task charter seeding and open hook", () => {
     expect(await readFile(charterPath, "utf8")).toContain("Custom task");
 
     const rendered = await renderTaskCharter({ home: homeDir, tasksRoot, taskId: "demo-a1b2" });
-    expect(rendered).toBe(`Custom task demo-a1b2 at ${homeDir} / ${tempRoot} / ${tasksRoot}`);
+    expect(rendered).toMatch(new RegExp(`^Custom task demo-a1b2 at ${homeDir} / ${tempRoot} / ${tasksRoot}\\n\\n## The captain's first message`));
+    expect(rendered).toContain("files/attachments/");
   });
 
   it("appends charter on task open, skips history and non-tasks, and refuses lacking capability", async () => {
@@ -998,5 +1002,104 @@ describe("task creation, desks, queueing, retries, delete, model change, and act
     }));
     expect(await readTaskTurnEntries(makePagedPaseo(increasingCursorRefetch), "a1", "t1")).toEqual([]);
     expect(increasingCursorRefetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("a task whose brief is its first chat message", () => {
+  const hooks = () => ({
+    createProjectDir: async () => "prj_tasks",
+    renameProjectDir: async () => {},
+    userHome: join(tempRoot, "no-user"),
+    setAgentTitle: vi.fn(async () => {}),
+  });
+
+  const userMessage = (text: string, extra: Record<string, unknown> = {}) =>
+    ({ seqStart: 1, seqEnd: 1, turnId: "t1", item: { type: "user_message", text, ...extra } }) as unknown as TimelineEntry;
+
+  async function open() {
+    const fake = makeFakePaseo();
+    const h = hooks();
+    const readConfig = async () => makeConfig({ tasksProvider: "claude/claude-sonnet-4-5", tasksModeId: "bypassPermissions" });
+    const task = await createTaskAndLaunch(
+      fake.paseo,
+      readConfig,
+      tasksRoot,
+      { channel: "general", brief: "", awaitBrief: true, later: false, from: "screen" },
+      h,
+    );
+    const capture = () => captureFirstMessage(fake.paseo, readConfig, tasksRoot, task.id, h);
+    const brief = () => readFile(join(task.folder, "brief.md"), "utf8");
+    return { fake, h, readConfig, task, capture, brief };
+  }
+
+  it("starts the agent with no prompt and records nothing until the captain writes", async () => {
+    const { fake, task, capture, brief } = await open();
+    expect(task).toMatchObject({ lifecycle: "open", awaitingBrief: true, title: "New task", state: "waiting" });
+    expect(fake.createdAgents).toHaveLength(1);
+    expect(fake.createdAgents[0]).not.toHaveProperty("prompt");
+    expect(fake.createdAgents[0]).not.toHaveProperty("clientMessageId");
+    expect(fake.sent).toEqual([]);
+    expect(await capture()).toBe(true);
+    expect((await brief()).trim()).toBe("");
+  });
+
+  it("records the first message of the captain, its images and a title, once", async () => {
+    const { fake, h, task, capture, brief } = await open();
+    const upload = join(tempRoot, "bed.png");
+    await writeFile(upload, "png bytes");
+    fake.timelines.set(task.agentId!, [
+      userMessage("Carry on.", { clientMessageId: "firstmate-task-lifecycle-1" }),
+      userMessage("Water the raised beds", { images: [{ path: upload }] }),
+      userMessage("And the roses"),
+    ]);
+
+    expect(await capture()).toBe(false);
+    const written = await brief();
+    expect(written).toContain("Water the raised beds");
+    expect(written).not.toContain("roses");
+    expect(written).not.toContain("Carry on");
+    expect(written).toContain("- files/attachments/bed.png");
+    expect(await readFile(join(task.folder, "files", "attachments", "bed.png"), "utf8")).toBe("png bytes");
+    expect(h.setAgentTitle).toHaveBeenCalledWith(task.agentId, "Water the raised beds");
+    const shown = await runFmTasks(tasksRoot, ["task", "show", task.id]);
+    expect(shown.task).toMatchObject({ title: "Water the raised beds" });
+    expect(shown.task).not.toHaveProperty("awaitingBrief", true);
+
+    expect(await capture()).toBe(false);
+    expect(await brief()).toBe(written);
+    expect(h.setAgentTitle).toHaveBeenCalledTimes(1);
+  });
+
+  it("points at the attachments folder when the message has no words", async () => {
+    const { fake, task, capture, brief } = await open();
+    fake.timelines.set(task.agentId!, [userMessage("")]);
+    expect(await capture()).toBe(false);
+    expect(await brief()).toContain("Look at the attached files.");
+    expect(await brief()).toContain("files/attachments/");
+  });
+
+  it("restarts silently before the message, and from the brief after one that was never seen", async () => {
+    const { fake, h, readConfig, task } = await open();
+    const again = await restartTaskAgent(fake.paseo, readConfig, tasksRoot, task.id, h);
+    expect(again.awaitingBrief).toBe(true);
+    expect(fake.createdAgents[1]).not.toHaveProperty("prompt");
+
+    // The first agent's chat is still read after it was replaced.
+    fake.timelines.set(task.agentId!, [userMessage("Water the raised beds")]);
+    const after = await restartTaskAgent(fake.paseo, readConfig, tasksRoot, task.id, h);
+    expect(after.awaitingBrief).not.toBe(true);
+    expect(String(fake.createdAgents[2]!.prompt)).toContain("Water the raised beds");
+  });
+
+  it("refuses to speak to it first, and lets it be deleted", async () => {
+    const { fake, h, readConfig, task } = await open();
+    await expect(pauseTask(fake.paseo, readConfig, tasksRoot, task.id, h)).rejects.toThrow("not been sent a message");
+    await expect(finishTask(fake.paseo, readConfig, tasksRoot, task.id, h)).rejects.toThrow("not been sent a message");
+    await expect(sendTaskAgentPrompt(fake.paseo, tasksRoot, task.id, "Go", h)).rejects.toThrow("first message");
+    expect(fake.sent).toEqual([]);
+
+    await deleteFailedTask(fake.paseo, readConfig, tasksRoot, task.id, h);
+    expect(existsSync(task.folder)).toBe(false);
+    expect(fake.archivedAgents).toContain(task.agentId);
   });
 });

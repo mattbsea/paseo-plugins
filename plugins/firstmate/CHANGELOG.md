@@ -9,6 +9,10 @@ read before you move.
 
 ## [Unreleased]
 
+### Changed
+
+- **Add a task opens the new task's chat** (Paseo 0.22+): the agent starts with no prompt, and your first message there, attachments included, is the brief. Queued tasks, and hosts without the embedded chat, keep the text box. A task not yet sent a message reads **No message yet**, takes no slot of the running-task limit, is never nudged, and can be deleted.
+
 ### Fixed
 
 - **Tasks list shows every open task under its channel** (Paseo 0.22+). **Needs you** and **To review** stay in their sections at the top, and those same rows also appear under the channel heading, in that order ahead of working, waiting, paused, and queued. A channel whose only open task is in one of those sections no longer shows a count and an empty body. All channels, one channel, and search use the same list.

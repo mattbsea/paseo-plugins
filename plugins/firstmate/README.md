@@ -249,13 +249,20 @@ FirstMate's has changed. The first mate adds or changes a watch only when you sa
 On Paseo 0.22 or newer, a **Tasks** link sits beside FirstMate in the sidebar with a badge counting
 tasks in **Needs you** and **To review**. Tasks opens a list grouped by channel, with **New channel**,
 rename/edit/archive channel modals, channel filtering (showing the channel's purpose; click any channel name in the list or on a task page to filter to it), title search,
-an **Add a task…** bar at the bottom (channel chip, **Later** toggle, opens the created task right away),
+an **Add a task** bar at the bottom (channel chip and **Later** toggle; **Add** opens the new task's Paseo chat,
+where your first message, with anything you attach, is what the task does — see below),
 and a task page with clickable question answer buttons, a **Workers** card (live/archived `task-crew`
 workers merged with `workers/<name>/`, status labels, closing reports, project chips, read-only
 `report.md` / `brief.md` previews, and **Open in Paseo** highlighted on pending permissions),
 **Start**, **Try again**, the lifecycle buttons below, steps
 and updates from `activity.jsonl`, sibling tasks, read-only previews of files under `files/`, and an
 embedded live chat for open/paused/starting tasks (omitted on done, cancelled, and archived tasks).
+**Add** starts the task's agent with its instructions and no prompt, so it does nothing until you write. That
+first message becomes `brief.md` and the title; its images are copied to the task's `files/attachments/`, and
+the agent is told to copy other attached files there too (Paseo does not show those to plugins). Until then the
+task reads **No message yet**, takes no slot of the running-task limit, is never nudged, and can be deleted. A
+task that is queued (**Later**, or the limit is reached) has no agent and therefore no chat, so the bar keeps a
+text box for it, as it does on a Paseo without the embedded chat.
 Finished `task-crew` workers have their "Ready to review" flag cleared automatically once their parent
 task agent completes a turn. Task agents always run on this server, while their workers can run on
 another connected Paseo machine when you name it (`local-only` repositories stay on this server); if

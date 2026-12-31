@@ -187,7 +187,8 @@ def start(store, identifier, destination):
             "to": destination,
             "previousLifecycle": lifecycle,
             "previousError": task["error"],
-            "needsQuiet": lifecycle == "open",
+            # Nothing to finish for a task that was never sent a message, and telling it would start a turn.
+            "needsQuiet": lifecycle == "open" and not task.get("awaitingBrief"),
             "step": "recorded",
             "startedAt": now(),
         }

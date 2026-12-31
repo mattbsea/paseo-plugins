@@ -1420,6 +1420,8 @@ describe("iOS keyboard and embedded AgentChat layout", () => {
       );
     });
 
+    // The text box shows only where a brief is typed here: a task queued for later.
+    act(() => button(compactTree, "Queue for later")!.props.onPress());
     const addBar = findAddBar(compactTree);
     expect(flattenStyle(addBar.props.style).flexShrink).toBe(0);
 
@@ -1457,6 +1459,7 @@ describe("iOS keyboard and embedded AgentChat layout", () => {
       );
     });
 
+    act(() => button(splitTree, "Queue for later")!.props.onPress());
     const splitListPane = findListPane(splitTree);
     const splitScreenRoot = splitTree.root.findByType("View" as never);
     const splitTaskPageRoot = splitTree.root.findByType(TaskPage).findByType("View" as never);
@@ -1599,5 +1602,79 @@ describe("TaskPage step spinner gating", () => {
         act(() => tree.unmount());
       }
     }
+  });
+});
+
+describe("Add a task opens the chat", () => {
+  const screen = (overview: TasksOverview) => {
+    mockState.overview = overview;
+    let tree!: ReturnType<typeof create>;
+    act(() => {
+      tree = create(
+        createElement(TasksScreen, { theme: THEME, layout: { compact: true, platform: "ios" }, params: {}, openScreen() {} } as never),
+      );
+    });
+    return tree;
+  };
+  const overview: TasksOverview = {
+    supported: true,
+    initialized: true,
+    tasksRoot: "/tasks",
+    channels: [channel("general", "General")],
+    tasks: [],
+    needsUser: 0,
+    brokenChannels: [],
+    brokenTasks: [],
+    suggestions: [],
+    scheduled: [],
+  };
+  const addButton = (tree: ReturnType<typeof create>) => button(tree, "Add")!;
+
+  it("creates the task with no text box and asks for no brief", async () => {
+    const tree = screen(overview);
+    expect(tree.root.findAllByType("TextInput" as never)).toHaveLength(0);
+    mockState.replies["firstmate.tasks.create"] = { task: task("new-task-a1b2", "general", "New task") };
+    await act(async () => {
+      addButton(tree).props.onPress();
+    });
+    expect(mockState.calls).toContainEqual([
+      "firstmate.tasks.create",
+      { channel: "general", awaitBrief: true, brief: "", later: false, from: "screen" },
+    ]);
+    act(() => tree.unmount());
+  });
+
+  it("keeps the text box where the task will be queued", () => {
+    const tree = screen({ ...overview, atLimit: true });
+    expect(tree.root.findAllByType("TextInput" as never)).toHaveLength(1);
+    expect(collectText(tree.toJSON())).toContain("limit of tasks working at once is reached");
+    act(() => tree.unmount());
+  });
+
+  it("says a task has had no message, and offers neither Pause nor Done", () => {
+    const waiting = task("new-task-a1b2", "general", "New task", { agentId: "a-1", awaitingBrief: true });
+    mockState.detail = { task: waiting, brief: "", steps: [], updates: [], files: [], workers: [] } as never;
+    mockState.overview = { ...overview, tasks: [waiting] };
+    let tree!: ReturnType<typeof create>;
+    act(() => {
+      tree = create(
+        createElement(TaskPage, {
+          theme: THEME,
+          compact: false,
+          taskId: waiting.id,
+          channels: overview.channels,
+          allTasks: [waiting],
+          pollSeconds: 5,
+          onBack() {},
+          onSelectChannel() {},
+          onSelectTask() {},
+        } as never),
+      );
+    });
+    expect(collectText(tree.toJSON())).toContain("Send your first message below");
+    expect(tree.root.findAllByType("AgentChat" as never)).toHaveLength(1);
+    expect(button(tree, "Pause")).toBeUndefined();
+    expect(button(tree, "Done")).toBeUndefined();
+    act(() => tree.unmount());
   });
 });

@@ -1,12 +1,13 @@
 /**
  * RPC contracts and record shapes for FirstMate Tasks (channels, tasks, live
- * task pages, task workers, suggestions, recurring task watches, repository
- * clones under `<home>/repos/`, local-only landing under a lock with a backup
- * bundle, leftover inspection, and worktree safety checks).
+ * task pages, task workers including connected hosts, suggestions, recurring
+ * task watches, repository clones under `<home>/repos/`, local-only landing
+ * under a lock with a backup bundle, leftover inspection, and worktree safety
+ * checks).
  *
  * Every channel, task, and repository record is read and written by
  * `bin/fm-tasks` on the daemon; the app never writes files or re-implements
- * state derivation. Repository RPCs are gated behind `useRepoClones`.
+ * state derivation. Repository operations are gated behind `useRepoClones`.
  */
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
@@ -204,8 +205,26 @@ export const TaskWorkerSchema = z.object({
   briefPath: z.string().nullable(),
   hasReport: z.boolean(),
   reportPath: z.string().nullable(),
+  /** The host of a worker on another machine; null for one on this server. */
+  serverId: z.string().nullable().optional(),
+  hostName: z.string().nullable().optional(),
+  hostOnline: z.boolean().nullable().optional(),
 });
 export type TaskWorker = z.infer<typeof TaskWorkerSchema>;
+
+/** Whether a worker has reported an end, so its machine being away no longer holds the task up. */
+export function isWorkerFinished(worker: Pick<TaskWorker, "archived" | "report" | "hasReport">): boolean {
+  if (worker.archived) return true;
+  const state = worker.report?.state;
+  if (state === "done" || state === "failed" || state === "resolved") return true;
+  return state === undefined && worker.hasReport;
+}
+
+export function isWorkerWaitingOffline(
+  worker: Pick<TaskWorker, "archived" | "report" | "hasReport" | "hostOnline">,
+): boolean {
+  return worker.hostOnline === false && !isWorkerFinished(worker);
+}
 
 /** What a closed task still has in Paseo and git; Delete waits until it is empty. */
 export const TaskRemainingSchema = z.object({

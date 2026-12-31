@@ -51,6 +51,7 @@ import {
   taskModelLabel,
   taskStateIcon,
   taskStateLabel,
+  taskStateLine,
   taskStateTone,
   taskWorkerDisplay,
   updateTimeLabel,
@@ -591,7 +592,7 @@ export function TaskPage({
   }
 
   const stateColor = taskStateTone(theme, task.state);
-  const stateLabel = taskStateLabel(task.state);
+  const stateLabel = taskStateLine(task);
   const channelName = channel?.name ?? task.channel;
   const model = taskModelLabel(task);
   const summary = task.summary;
@@ -945,6 +946,20 @@ export function TaskPage({
       </View>
     );
 
+  const channelNotesCard =
+    channelNotes === "" ? null : (
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Channel notes · {channelName}</Text>
+        <Markdown
+          source={channelNotes}
+          theme={theme}
+          fontSize={FONT_SIZE.small}
+          onOpenLink={(url) => void openExternalUrl(url).catch((caught: unknown) => toast.error(errorText(caught)))}
+        />
+      </View>
+    );
+
+
   const workersCard =
     workers.length === 0 ? null : (
       <View style={styles.card}>
@@ -975,6 +990,13 @@ export function TaskPage({
                   <View style={styles.workerProjectChip}>
                     <Text style={styles.workerProjectText} numberOfLines={1}>
                       {worker.project}
+                    </Text>
+                  </View>
+                )}
+                {worker.hostName === null || worker.hostName === undefined ? null : (
+                  <View style={styles.workerProjectChip}>
+                    <Text style={styles.workerProjectText} numberOfLines={1}>
+                      on {worker.hostName}
                     </Text>
                   </View>
                 )}
@@ -1021,7 +1043,12 @@ export function TaskPage({
                             }
                           : null,
                       ]}
-                      onPress={() => navigation!.openAgent({ agentId: worker.agentId! })}
+                      onPress={() =>
+                        navigation!.openAgent({
+                          agentId: worker.agentId!,
+                          ...(worker.serverId ? { serverId: worker.serverId } : {}),
+                        })
+                      }
                     >
                       <Icon
                         name="ExternalLink"
@@ -1045,19 +1072,6 @@ export function TaskPage({
             </View>
           );
         })}
-      </View>
-    );
-
-  const channelNotesCard =
-    channelNotes === "" ? null : (
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Channel notes · {channelName}</Text>
-        <Markdown
-          source={channelNotes}
-          theme={theme}
-          fontSize={FONT_SIZE.small}
-          onOpenLink={(url) => void openExternalUrl(url).catch((caught: unknown) => toast.error(errorText(caught)))}
-        />
       </View>
     );
 
@@ -1362,7 +1376,7 @@ export function TaskPage({
               <Text style={[styles.meta, { color: stateColor, fontWeight: "600" }]}>{stateLabel}</Text>
               {compact ? <Text style={styles.meta}>· {channelName}</Text> : null}
               {updatedText === "" ? null : <Text style={styles.meta}>· updated {updatedText}</Text>}
-              {calloutText === null && task.detail !== null ? (
+              {calloutText === null && task.detail !== null && task.detail !== stateLabel ? (
                 <Text style={styles.meta}>· {task.detail}</Text>
               ) : null}
             </View>

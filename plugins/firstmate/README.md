@@ -257,7 +257,10 @@ workers merged with `workers/<name>/`, status labels, closing reports, project c
 and updates from `activity.jsonl`, sibling tasks, read-only previews of files under `files/`, and an
 embedded live chat for open/paused/starting tasks (omitted on done, cancelled, and archived tasks).
 Finished `task-crew` workers have their "Ready to review" flag cleared automatically once their parent
-task agent completes a turn. Each task agent runs in its own desk folder
+task agent completes a turn. Task agents always run on this server, while their workers can run on
+another connected Paseo machine when you name it (`local-only` repositories stay on this server); if
+that machine goes unreachable while a worker is unfinished, the task and its **Workers** card show
+`Waiting: <machine> offline`. Each task agent runs in its own desk folder
 under a shared **FirstMate Tasks** project, receives `data/task-charter.md` through Paseo's open hook,
 and respects the **Tasks working at once** queue limit (FIFO automatic drain, skipping **Later** tasks).
 The Files view also adds a **Home / Tasks** toggle while keeping `fm-tasks`-owned record files and `.requests/` read-only.
@@ -275,6 +278,7 @@ open, no second one is made. Each row shows whether the watch is on, when it nex
 and why its last run failed, with the same on/off switch as the board's Watches card. Ask the first mate
 for one, or write it yourself: `watches/README.md` has an example (a home set up before this version keeps
 its older README; the first mate's charter carries the same example).
+
 
 **Repository clones in `repos/`** are wired behind an opt-in setting (*Use repository clones in
 `repos/`*, off by default), so nothing about today's behaviour changes until you turn it on. When on,

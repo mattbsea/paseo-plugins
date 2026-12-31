@@ -170,7 +170,8 @@ def summary_repos(folder):
 
 
 def parse_runtime(text):
-    """`{"<task id>": {"agent": …, "workersRunning": n, "permission": bool, "stalled": bool}}`."""
+    """`{"<task id>": {"agent": …, "workersRunning": n, "permission": bool, "stalled": bool,
+    "offline": "<machines>"}}`."""
     try:
         value = json.loads(text)
     except ValueError as error:
@@ -180,7 +181,7 @@ def parse_runtime(text):
     for key, facts in value.items():
         if not isinstance(facts, dict):
             raise Invalid(f"runtime for {key} must be an object")
-        unknown = set(facts) - {"agent", "workersRunning", "permission", "stalled"}
+        unknown = set(facts) - {"agent", "workersRunning", "permission", "stalled", "offline"}
         if unknown:
             raise Invalid(f"unknown runtime fields for {key}: {', '.join(sorted(unknown))}")
         if facts.get("agent", "none") not in AGENT_STATES:
@@ -191,6 +192,8 @@ def parse_runtime(text):
         for flag in ("permission", "stalled"):
             if not isinstance(facts.get(flag, False), bool):
                 raise Invalid(f"runtime {flag} for {key} must be true or false")
+        if not isinstance(facts.get("offline", ""), str):
+            raise Invalid(f"runtime offline for {key} must be the machine's name")
     return value
 
 
@@ -220,6 +223,8 @@ def derive_state(task, summary, facts, moving_to=None):
         return "working", (summary or {}).get("now") or None
     if state == "review":
         return "to-review", summary["now"] or None
+    if facts.get("offline"):
+        return "waiting", f"Waiting: {' '.join(facts['offline'].split())} offline"
     if summary is None:
         return "waiting", "no summary yet"
     if facts.get("stalled") and state == "working":

@@ -74,7 +74,10 @@ def _full(store, limit, runtime, excluding=None):
     return _occupied(store, runtime, excluding) >= limit
 
 
-def create(store, channel, title, brief, created_from="screen", later=False, limit=None, runtime=None, watch=None):
+def create(
+    store, channel, title, brief, created_from="screen", later=False, limit=None, runtime=None, watch=None, await_brief=False
+):
+    """`await_brief` files a task whose brief is the first message in its chat: it needs an agent now."""
     channel_slug(channel)
     title = one_line(title, "title")
     if created_from not in records.CREATED_FROM:
@@ -84,7 +87,10 @@ def create(store, channel, title, brief, created_from="screen", later=False, lim
             raise Invalid("--watch is only for --from recurring")
         if not records.WATCH_NAME.fullmatch(watch):
             raise Invalid("--watch must be a watch file name: letters, digits, dots, dashes and underscores")
-    if not brief.strip():
+    if await_brief:
+        if later or brief.strip():
+            raise Invalid("--await-brief takes no brief and cannot be queued")
+    elif not brief.strip():
         raise Invalid("the brief is empty")
     with store.lock():
         if store.read_channel(channel)["archived"]:
@@ -93,6 +99,8 @@ def create(store, channel, title, brief, created_from="screen", later=False, lim
         if found:
             raise Refused("task agents would inherit instructions from these files", files=found)
         queued = later or _full(store, limit, runtime)
+        if queued and await_brief:
+            raise Refused(f"the limit of {limit} tasks working at once is reached; write the task to queue it")
         identifier = store.new_id(title)
         at = now()
         task = {
@@ -111,10 +119,11 @@ def create(store, channel, title, brief, created_from="screen", later=False, lim
             "thinkingOptionId": None,
             "closedAt": None,
             "error": None,
+            **({"awaitingBrief": True} if await_brief else {}),
         }
         temp = tempfile.mkdtemp(prefix=TEMP_PREFIX, dir=store.channel_dir(channel))
         try:
-            write_text(os.path.join(temp, "brief.md"), brief.rstrip("\n") + "\n")
+            write_text(os.path.join(temp, "brief.md"), "" if await_brief else brief.rstrip("\n") + "\n")
             created = {"from": created_from, "channel": channel, **({"watch": watch} if watch else {})}
             records.append_activity(temp, "created", created, at)
             store.write_task(temp, task)
@@ -140,6 +149,25 @@ def rename(store, identifier, title):
             task["title"] = title
             store.write_task(folder, task)
             records.append_activity(folder, "title", {"from": previous, "to": title})
+    return {"task": task, "folder": folder, "changed": changed}
+
+
+def set_brief(store, identifier, brief, title=None):
+    """The first message of a task that was waiting for one. Changes nothing for any other task."""
+    title = None if title is None else one_line(title, "title")
+    if not brief.strip():
+        raise Invalid("the brief is empty")
+    with store.lock():
+        store.refuse_if_moving(identifier)
+        folder, task = store.load_task(identifier)
+        changed = bool(task.get("awaitingBrief"))
+        if changed:
+            write_text(os.path.join(folder, "brief.md"), brief.rstrip("\n") + "\n")
+            del task["awaitingBrief"]
+            if title:
+                task["title"] = title
+            store.write_task(folder, task)
+            records.append_activity(folder, "brief", {"title": task["title"]})
     return {"task": task, "folder": folder, "changed": changed}
 
 
@@ -285,7 +313,8 @@ def delete(store, home, identifier, extra_paths=()):
         store.refuse_if_moving(identifier)
         folder, task = store.load_task(identifier)
         never_started = task["lifecycle"] == "starting" and task["error"]
-        if task["lifecycle"] not in records.CLOSED and not never_started:
+        never_asked = task.get("awaitingBrief") and task["lifecycle"] in ("starting", "open")
+        if task["lifecycle"] not in records.CLOSED and not never_started and not never_asked:
             raise Refused(f"cannot delete a task that is {task['lifecycle']}; finish or cancel it first")
         work = safety.task_work(home, identifier, records.summary_repos(folder), extra_paths)
         if work["worktrees"]:

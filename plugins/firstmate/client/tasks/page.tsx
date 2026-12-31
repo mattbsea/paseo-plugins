@@ -698,7 +698,9 @@ export function TaskPage({
       : null;
 
   const closed = task.lifecycle === "done" || task.lifecycle === "cancelled";
-  const canPause = task.lifecycle === "open";
+  // No brief yet: nothing to pause or finish, and safe to delete outright.
+  const awaitingBrief = task.awaitingBrief === true && (task.lifecycle === "open" || task.lifecycle === "starting");
+  const canPause = task.lifecycle === "open" && !awaitingBrief;
   const canResume = task.lifecycle === "paused";
   const canFinish = task.lifecycle === "open" || task.lifecycle === "paused";
   const canCancel = canFinish || task.lifecycle === "queued" || task.lifecycle === "starting";
@@ -745,7 +747,7 @@ export function TaskPage({
       onPress: handleCancel,
     });
   }
-  if (closed || canDeleteFailed) {
+  if (closed || canDeleteFailed || awaitingBrief) {
     menuItems.push({
       key: "delete",
       icon: "Trash2",
@@ -905,6 +907,17 @@ export function TaskPage({
         put back.
       </Text>
       {task.detail === null ? null : <Text style={styles.rowText}>{task.detail}</Text>}
+    </View>
+  ) : null;
+
+  const awaitingCard = awaitingBrief ? (
+    <View style={styles.card}>
+      <Text style={styles.cardTitle}>No message yet</Text>
+      <Text style={styles.muted}>
+        {canEmbedChat
+          ? "Send your first message below: it is what this task does. Its agent does nothing until then."
+          : "Your first message to this task's agent is what the task does. Open it in Paseo to send it."}
+      </Text>
     </View>
   ) : null;
 
@@ -1404,7 +1417,7 @@ export function TaskPage({
         {canResume ? (
           <IconButton icon="Play" label="Resume" showLabel theme={theme} disabled={actionBusy} onPress={handleResume} />
         ) : null}
-        {canFinish ? (
+        {canFinish && !awaitingBrief ? (
           <IconButton
             icon="Check"
             label={finishing ? "Closing…" : "Done"}
@@ -1460,13 +1473,14 @@ export function TaskPage({
                 onPress={() => setOverviewExpanded((current) => !current)}
               />
             </View>
-            {noticeCard !== null || movingCard !== null || calloutCard !== null || stalledCard !== null ? (
+            {noticeCard !== null || awaitingCard !== null || movingCard !== null || calloutCard !== null || stalledCard !== null ? (
               <ScrollView
                 style={{ maxHeight: compact ? 120 : 160, flexGrow: 0 }}
                 contentContainerStyle={{ gap: 8 }}
                 keyboardShouldPersistTaps="handled"
               >
                 {noticeCard}
+                {awaitingCard}
                 {movingCard}
                 {calloutCard}
                 {stalledCard}
@@ -1516,6 +1530,7 @@ export function TaskPage({
             </View>
           </View>
           {noticeCard}
+          {awaitingCard}
           {movingCard}
           {calloutCard}
           {stalledCard}

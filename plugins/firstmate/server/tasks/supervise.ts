@@ -22,6 +22,8 @@ export interface TaskSupervisorDependencies {
     agents: readonly PaseoAgent[],
   ) => Promise<{ tasks: TaskListItem[]; brokenTasks: BrokenTask[] }>;
   stall: StallTracker;
+  /** Records the brief of a task still waiting for its first message, if that has arrived. */
+  captureBrief?: (paseo: PaseoApi, taskId: string) => Promise<unknown>;
   notifier: TaskNotifier;
   everyMs?: number;
 }
@@ -100,6 +102,14 @@ export class TaskSupervisor {
     const agents = await this.deps.listTaskAgents(paseo);
     const { tasks, brokenTasks } = await this.deps.overview(tasksRoot, agents);
     if (this.stopped) return;
+    // Catches a message the turn hooks missed, as after a plugin restart.
+    for (const task of tasks) {
+      // A closed one was looked at before it closed; Reopen looks again.
+      if (task.awaitingBrief !== true || task.lifecycle === "done" || task.lifecycle === "cancelled") continue;
+      await this.deps.captureBrief?.(paseo, task.id)?.catch((error: unknown) => {
+        console.warn(`[firstmate] could not record the brief of ${task.id}:`, error);
+      });
+    }
     const unreadable = brokenTasks.map((task) => task.id);
     await this.deps.stall.sweep(paseo, tasksRoot, tasks, agents, unreadable);
     await this.deps.notifier.observe(tasks, unreadable);

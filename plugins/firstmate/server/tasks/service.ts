@@ -67,6 +67,7 @@ import type { RecurringWatch } from "../watches";
 import { TaskActivityTracker, registerTaskActivityHooks } from "./activity";
 import { registerTaskOpenHook } from "./charter";
 import { FmTasksError, runFmTasks } from "./command";
+import { captureFirstMessage } from "./first-message";
 import { isRealDirectory, refreshTasksIndex, writeTasksIndex } from "./index-file";
 import {
   changeTaskAgentModel,
@@ -261,6 +262,8 @@ export async function initTasksStore(tasksRoot: string): Promise<{ tasksRoot: st
 export interface OverviewExtras {
   suggestions?: Suggestion[];
   recurring?: RecurringWatch[];
+  /** The limit of tasks working at once, to say whether a new one would be queued. */
+  limit?: number;
 }
 
 export async function loadTasksOverview(
@@ -302,7 +305,12 @@ export async function loadTasksOverview(
   }
   const runtimeJson = JSON.stringify(runtime);
   try {
-    const raw = await runFmTasks(tasksRoot, ["overview", "--runtime", "-"], { stdin: runtimeJson });
+    const raw = await runFmTasks(tasksRoot, [
+      "overview",
+      "--runtime",
+      "-",
+      ...(extras.limit === undefined ? [] : ["--limit", String(extras.limit)]),
+    ], { stdin: runtimeJson });
     const tasks = TaskListItemSchema.array()
       .parse(raw.tasks ?? [])
       .map((task) => markStalled(task, runtime));
@@ -317,6 +325,7 @@ export async function loadTasksOverview(
       brokenTasks: BrokenTaskSchema.array().parse(raw.brokenTasks ?? []),
       suggestions,
       scheduled: await withOpenTasks(tasksRoot, recurring, tasks),
+      ...(raw.full === true ? { atLimit: true } : {}),
     };
     await writeTasksIndex(tasksRoot, overview).catch((error: unknown) => {
       console.warn("[firstmate] could not write .index.md:", error);
@@ -463,6 +472,9 @@ function formatActivityText(event: Record<string, unknown>): string {
   }
   if (type === "nudge") {
     return "Nudged: nothing of this task was running.";
+  }
+  if (type === "brief") {
+    return "Your first message became the brief.";
   }
   if (type === "message") {
     return explicit === null ? "You sent a message." : `You: ${explicit}`;
@@ -1112,6 +1124,7 @@ export function registerTasks(
       return loadTasksOverview(root, await stall.apply(runtime), true);
     },
     stall,
+    captureBrief: (paseo, taskId) => captureBrief(paseo, taskId),
     notifier: new TaskNotifier({
       stateFile: join(pluginDir(), "task-notifications.json"),
       send: server.notifications === undefined ? undefined : (input) => server.notifications.send(input),
@@ -1133,6 +1146,21 @@ export function registerTasks(
       titleSummarizer.enqueue({ ...input, hooks: launchHooks });
     },
   };
+
+  async function captureBrief(paseo: PaseoApi, taskId: string): Promise<void> {
+    await captureFirstMessage(paseo, readConfig, await tasksRoot(), taskId, launchHooks);
+  }
+
+  /** A turn of a task agent may be the one answering its first message. */
+  function captureForAgent(paseo: PaseoApi, agentId: string): void {
+    void (async () => {
+      const tag = await activity.resolveTag(paseo, agentId);
+      if (tag?.role !== CREW_LABELS.taskRole) return;
+      await captureBrief(paseo, tag.taskId);
+    })().catch((error: unknown) => {
+      console.warn(`[firstmate] could not record the first message of agent ${agentId}:`, error);
+    });
+  }
 
   let recoveryStarted = false;
   let recoveryDone: Promise<void> = Promise.resolve();
@@ -1216,11 +1244,13 @@ export function registerTasks(
       await refreshIndexBestEffort(root, await collectRuntime(paseo));
     }
   });
-  const offRequestsTurnBefore = server.addHook("agent.turn.before", async (_event, { paseo }) => {
+  const offRequestsTurnBefore = server.addHook("agent.turn.before", async (event, { paseo }) => {
     remember(paseo);
+    captureForAgent(paseo, event.agent.id);
   });
-  const offRequestsTurnAfter = server.addHook("agent.turn.after", async (_event, { paseo }) => {
+  const offRequestsTurnAfter = server.addHook("agent.turn.after", async (event, { paseo }) => {
     remember(paseo);
+    captureForAgent(paseo, event.agent.id);
     requests.flushAfterTurn();
     supervisor.sweepSoon([1000, 5000]);
   });
@@ -1251,7 +1281,7 @@ export function registerTasks(
         return [];
       }),
     ]);
-    return { suggestions, recurring };
+    return { suggestions, recurring, limit: (await readConfig()).tasksLimit };
   }
 
   server.handle(loadTasksRpc, async (_input, { paseo }) => {

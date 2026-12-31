@@ -13,6 +13,7 @@ import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 
 import { displaySettings } from "../../shared/settings";
 import { createTask, initTasks, setChannelArchived, type Channel, type TaskListItem } from "../../shared/tasks";
+import { hostHasAgentChat } from "../host-chat";
 import { useKeyboardOverlap } from "../keyboard";
 import { isSendKey, type WebKeyPressEvent } from "../keys";
 import { FONT_SIZE, lineHeightFor } from "../type-scale";
@@ -425,6 +426,7 @@ function AddTaskBar({
   narrow,
   activeChannels,
   defaultChannelSlug,
+  atLimit,
   onCreated,
 }: {
   theme: PluginTheme;
@@ -432,6 +434,7 @@ function AddTaskBar({
   narrow: boolean;
   activeChannels: readonly Channel[];
   defaultChannelSlug: string;
+  atLimit: boolean;
   onCreated: (task: TaskListItem) => void;
 }) {
   const create = useRpc(createTask);
@@ -454,16 +457,23 @@ function AddTaskBar({
   const selectedChannel = activeChannels.find((channel) => channel.slug === effectiveChannel) ?? null;
   const selectedChannelLabel =
     selectedChannel?.name ?? (effectiveChannel === GENERAL_CHANNEL_SLUG ? "General" : effectiveChannel);
-  const canAdd = !submitting && draft.trim() !== "";
+  // A queued task has no agent, so no chat to write in yet; an older host has no chat to embed.
+  const writes = !hostHasAgentChat || later || atLimit;
+  const canAdd = !submitting && (!writes || draft.trim() !== "");
   const colors = theme.colors;
 
   function submit(): void {
     const brief = draft.trim();
-    if (brief === "" || submitting) return;
+    if ((writes && brief === "") || submitting) return;
     setSubmitting(true);
-    create({ channel: effectiveChannel, brief, later, from: "screen" })
+    create(
+      writes
+        ? { channel: effectiveChannel, brief, later, from: "screen" }
+        : { channel: effectiveChannel, awaitBrief: true, brief: "", later: false, from: "screen" },
+    )
       .then(({ task }) => {
-        setDraft("");
+        // Words typed before the box was hidden are kept for the next task that needs it.
+        if (writes) setDraft("");
         setLater(false);
         if (task.error !== null) {
           toast.show(`Task created, failed to start: ${task.error}`, { variant: "warning" });
@@ -492,31 +502,44 @@ function AddTaskBar({
         flexShrink: 0,
       }}
     >
-      <TextInput
-        value={draft}
-        onChangeText={setDraft}
-        placeholder="Add a task…"
-        placeholderTextColor={colors.foregroundMuted}
-        accessibilityLabel="Add a task"
-        multiline
-        editable={!submitting}
-        onKeyPress={
-          Platform.OS === "web" && !compact
-            ? (event: WebKeyPressEvent) => {
-                if (!isSendKey(event.nativeEvent)) return;
-                event.preventDefault();
-                submit();
-              }
-            : undefined
-        }
-        style={{
-          color: colors.foreground,
-          fontSize: FONT_SIZE.body,
-          minHeight: 24,
-          maxHeight: 96,
-          padding: 0,
-        }}
-      />
+      {writes ? (
+        <TextInput
+          value={draft}
+          onChangeText={setDraft}
+          placeholder="Add a task…"
+          placeholderTextColor={colors.foregroundMuted}
+          accessibilityLabel="Add a task"
+          multiline
+          editable={!submitting}
+          onKeyPress={
+            Platform.OS === "web" && !compact
+              ? (event: WebKeyPressEvent) => {
+                  if (!isSendKey(event.nativeEvent)) return;
+                  event.preventDefault();
+                  submit();
+                }
+              : undefined
+          }
+          style={{
+            color: colors.foreground,
+            fontSize: FONT_SIZE.body,
+            minHeight: 24,
+            maxHeight: 96,
+            padding: 0,
+          }}
+        />
+      ) : (
+        <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.body }}>
+          Add a task: it opens the new task's chat, and your first message there is what it does.
+        </Text>
+      )}
+      {hostHasAgentChat && writes ? (
+        <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.caption }}>
+          {later
+            ? "A queued task has no chat yet, so write it here."
+            : "The limit of tasks working at once is reached, so write it here and it is queued."}
+        </Text>
+      ) : null}
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         <Pressable
           accessibilityRole="button"
@@ -1213,6 +1236,7 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
 
       {data?.supported === true ? (
         <AddTaskBar
+          atLimit={data.atLimit === true}
           theme={theme}
           compact={compact}
           narrow={showSplit}

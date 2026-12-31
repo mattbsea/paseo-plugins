@@ -26,6 +26,7 @@ import { TEMPLATES, message, readTemplate, type TemplatePath } from "../template
 import { assertNoAncestorInstructionFiles } from "./ancestors";
 import { TASK_FALLBACK_SYSTEM_PROMPT, seedTaskCharter } from "./charter";
 import { FmTasksError, runFmTasks } from "./command";
+import { captureFirstMessage } from "./first-message";
 import { isRealDirectory, refreshTasksIndex } from "./index-file";
 import {
   claudeTaskProviderOptions,
@@ -519,7 +520,7 @@ async function createRecordedAgent(
   tasksRoot: string,
   task: TaskListItem,
   resolved: Awaited<ReturnType<typeof resolveTaskLaunchModel>>,
-  prompt: string,
+  prompt: string | null,
   hooks: LaunchHooks,
 ): Promise<string> {
   const agentId = randomUUID();
@@ -533,7 +534,7 @@ async function createRecordedAgent(
   });
 
   const initialMessageId = `${INITIAL_PROMPT_ID_PREFIX}${task.id}`;
-  hooks.markMessageLogged?.(agentId, initialMessageId);
+  if (prompt !== null) hooks.markMessageLogged?.(agentId, initialMessageId);
   await workspace.agents.create({
     agentId,
     title: task.title,
@@ -541,8 +542,8 @@ async function createRecordedAgent(
       [CREW_LABELS.role]: CREW_LABELS.taskRole,
       [CREW_LABELS.task]: task.id,
     },
-    prompt,
-    clientMessageId: initialMessageId,
+    // With no prompt the agent has its charter and takes no turn until the captain writes.
+    ...(prompt === null ? {} : { prompt, clientMessageId: initialMessageId }),
     config: {
       provider: resolved.selection,
       ...(resolved.modeId === "" ? {} : { modeId: resolved.modeId }),
@@ -568,12 +569,15 @@ export async function launchStartingTaskUnlocked(
     const desksRoot = resolveDesksRoot(config);
     await assertNoAncestorInstructionFiles([tasksRoot, desksRoot, paseoHome()], hooks.userHome);
     await seedTaskCharter(home);
+    const awaiting = await captureFirstMessage(paseo, readConfig, tasksRoot, id, hooks);
 
     const { task, activity } = await readTaskView(tasksRoot, id, {}, true);
-    const brief = await readBrief(task);
+    const brief = awaiting ? "" : await readBrief(task);
     const relaunch = pendingRelaunch(activity);
     const firstPrompt = async () =>
-      relaunch === null
+      awaiting
+        ? null
+        : relaunch === null
         ? brief
         : takeoverPrompt(paseo, relaunch === "reopen" ? TEMPLATES.tasksReopen : TEMPLATES.tasksTakeover, {
             tasksRoot,
@@ -609,10 +613,11 @@ export async function launchStartingTaskUnlocked(
       });
       const tail = await paseo.agents.ref(existing.id).timeline.refetch({ direction: "tail", limit: 5 }).catch(() => null);
       const hasUserMessage = tail?.entries.some((entry) => entry.item.type === "user_message") ?? false;
-      if (!hasUserMessage) {
+      const prompt = hasUserMessage ? null : await firstPrompt();
+      if (prompt !== null) {
         const messageId = `${INITIAL_PROMPT_ID_PREFIX}${id}`;
         hooks.markMessageLogged?.(existing.id, messageId);
-        await sendWithoutInterrupting(paseo, existing.id, await firstPrompt(), { messageId });
+        await sendWithoutInterrupting(paseo, existing.id, prompt, { messageId });
       } else if (relaunch === "resume") {
         await sendLifecycleMessage(paseo, existing.id, TEMPLATES.tasksResume, hooks);
       }
@@ -653,18 +658,21 @@ async function restartTaskAgentUnlocked(
   const desksRoot = resolveDesksRoot(config);
   await assertNoAncestorInstructionFiles([tasksRoot, desksRoot, paseoHome()], hooks.userHome);
   await seedTaskCharter(home);
+  // Before the old agent goes: its chat may hold the request.
+  const awaiting = await captureFirstMessage(paseo, readConfig, tasksRoot, id, hooks);
 
   const { task, activity } = await readTaskView(tasksRoot, id, {}, true);
   if (task.lifecycle !== "open" && task.lifecycle !== "paused") {
     throw new Error(`Cannot restart the agent of a task that is ${task.lifecycle}.`);
   }
-  const brief = await readBrief(task);
   const resolved = await resolveTaskLaunchModel(paseo, config, latestExplicitModel(activity));
-  const prompt = await takeoverPrompt(
-    paseo,
-    task.lifecycle === "paused" ? TEMPLATES.tasksTakeoverPaused : TEMPLATES.tasksTakeover,
-    { tasksRoot, home, task, brief },
-  );
+  const prompt = awaiting
+    ? null
+    : await takeoverPrompt(
+        paseo,
+        task.lifecycle === "paused" ? TEMPLATES.tasksTakeoverPaused : TEMPLATES.tasksTakeover,
+        { tasksRoot, home, task, brief: await readBrief(task) },
+      );
 
   const deskPath = join(desksRoot, id);
   await writeHereJson(deskPath, { task: id, folder: task.folder, channel: task.channel });
@@ -715,11 +723,14 @@ export async function createTaskAndLaunch(
     from: TaskCreatedFrom;
     /** The recurring watch that filed it, kept in the task's history. */
     watch?: string | undefined;
+    /** No brief yet: the first message in the task's chat will be it. */
+    awaitBrief?: boolean | undefined;
   },
   hooks: LaunchHooks = {},
 ): Promise<TaskListItem> {
+  const awaitBrief = input.awaitBrief === true;
   const brief = input.brief.trim();
-  if (brief === "") throw new Error("Write what the task should do first.");
+  if (brief === "" && !awaitBrief) throw new Error("Write what the task should do first.");
   const hasExplicitTitle = input.title !== undefined && cleanTitleText(input.title) !== "";
   const title = deriveTaskTitle(brief, input.title);
   const collectRuntime = hooks.collectRuntime ?? (async () => ({}));
@@ -740,7 +751,7 @@ export async function createTaskAndLaunch(
     const tempBrief = join(tmpdir(), `firstmate-brief-${randomUUID()}.md`);
     let created: TaskListItem;
     try {
-      await writeFile(tempBrief, `${brief}\n`, "utf8");
+      if (!awaitBrief) await writeFile(tempBrief, `${brief}\n`, "utf8");
       const runtime = await collectRuntime(paseo);
       const args = [
         "task",
@@ -749,8 +760,7 @@ export async function createTaskAndLaunch(
         input.channel,
         "--title",
         title,
-        "--brief-file",
-        tempBrief,
+        ...(awaitBrief ? ["--await-brief"] : ["--brief-file", tempBrief]),
         "--from",
         input.from,
         "--limit",
@@ -790,7 +800,7 @@ export async function createTaskAndLaunch(
     return launchStartingTaskUnlocked(paseo, readConfig, tasksRoot, created.id, hooks);
   });
   await refreshIndexBestEffort(paseo, tasksRoot, collectRuntime);
-  if (!hasExplicitTitle && needsTitleSummarization(brief)) {
+  if (!awaitBrief && !hasExplicitTitle && needsTitleSummarization(brief)) {
     hooks.onTaskCreatedForTitle?.({
       paseo,
       readConfig,
@@ -887,9 +897,11 @@ export async function deleteFailedTask(
     const config = await readConfig();
     const home = resolveHome(config);
     const desksRoot = resolveDesksRoot(config);
+    const awaiting = await captureFirstMessage(paseo, readConfig, tasksRoot, id, hooks);
     const { task } = await readTaskView(tasksRoot, id, {});
     const neverStarted = task.lifecycle === "starting" && task.error !== null;
-    if (!neverStarted) {
+    const neverAsked = awaiting && (task.lifecycle === "starting" || task.lifecycle === "open");
+    if (!neverStarted && !neverAsked) {
       throw new Error("Only a task that failed to start can be deleted here.");
     }
 
@@ -968,6 +980,10 @@ export async function changeTaskAgentModel(
         await switcher.setModel(live.id, parsed.model, parsed.provider);
         nextModeId = live.currentModeId ?? "";
       } else {
+        // The switch hands over with a message, which would be taken for the captain's request.
+        if (await captureFirstMessage(paseo, readConfig, tasksRoot, id, hooks)) {
+          throw new Error("Send this task its first message before switching provider.");
+        }
         if (isMidTurn(live)) {
           throw new Error("The task agent is in the middle of a turn. Switch providers once it is idle.");
         }
@@ -1047,6 +1063,10 @@ export async function sendTaskAgentPrompt(
   }
   if (task.agentId === null) {
     throw new Error("This task has no agent yet.");
+  }
+  // Anything sent before the captain's first message would be read as the request.
+  if (task.awaitingBrief === true) {
+    throw new Error("Send this task its first message in its chat first.");
   }
   const live = await fetchAnyAgent(paseo, task.agentId);
   if (live === null || isArchived(live)) {

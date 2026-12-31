@@ -9,6 +9,10 @@ read before you move.
 
 ## [Unreleased]
 
+### Changed
+
+- **Add a task opens the new task's chat** (Paseo 0.22+): the agent starts with no prompt, and your first message there, attachments included, is the brief. Queued tasks, and hosts without the embedded chat, keep the text box. A task not yet sent a message reads **No message yet**, takes no slot of the running-task limit, is never nudged, and can be deleted.
+
 ### Fixed
 
 - **A decision's options send once.** Pressing one of the buttons on a task page or a board card shuts all of them until what is asked changes, also after leaving and coming back; a failed send opens them again, and **Choose again** does so for a reply that never changes the question. A permission request is answered once however fast it is pressed.

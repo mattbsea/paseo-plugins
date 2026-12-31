@@ -143,6 +143,39 @@ class Tasks(Case):
         for bad in ("../escape", ".hidden", "a/b", "", "x" * 101, "two words"):
             self.fails(2, *base, "--from", "recurring", "--watch", bad, stdin="b", containing="--watch")
 
+    def test_a_task_can_wait_for_its_first_chat_message_to_be_the_brief(self):
+        limit = ["--limit", "1", "--runtime", "-"]
+        base = ["task", "create", "--title", "New task", "--await-brief"]
+        created = self.fm(*base, *limit, stdin="{}")
+        identifier, folder = created["task"]["id"], created["folder"]
+        self.fm("task", "opened", identifier)
+        shown = self.task(identifier)
+        self.assertEqual((shown["awaitingBrief"], shown["state"], shown["detail"]), (True, "waiting", "No message yet"))
+        closed = json.dumps({identifier: {"agent": "gone"}})
+        after = self.fm("task", "show", identifier, "--runtime", "-", stdin=closed)["task"]
+        self.assertEqual((after["state"], after["detail"]), ("waiting", "No message yet"))
+        # Nothing runs, so it takes no slot; with the slot taken there is no agent to hold the chat.
+        self.assertFalse(self.fm("overview", *limit, stdin="{}")["full"])
+        self.create("Busy")
+        self.assertTrue(self.fm("overview", *limit, stdin="{}")["full"])
+        self.refused(*base, *limit, stdin="{}", containing="limit")
+        self.fails(2, *base, "--later")
+
+        recorded = self.fm("task", "brief", identifier, "--brief-file", "-", "--title=Beds", stdin="Water the beds.")
+        self.assertTrue(recorded["changed"])
+        self.assertEqual(self.read(os.path.join(folder, "brief.md")), "Water the beds.\n")
+        shown = self.task(identifier)
+        self.assertEqual((shown["title"], shown.get("awaitingBrief", False)), ("Beds", False))
+        again = self.fm("task", "brief", identifier, "--brief-file", "-", stdin="Something else.")
+        self.assertFalse(again["changed"])
+        self.assertEqual(self.read(os.path.join(folder, "brief.md")), "Water the beds.\n")
+
+    def test_a_task_never_sent_a_message_can_be_deleted(self):
+        identifier = self.fm("task", "create", "--title", "New task", "--await-brief")["task"]["id"]
+        self.fm("task", "opened", identifier)
+        self.fm("task", "delete", identifier)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "general", identifier)))
+
     def test_create_refusals(self):
         base = ["task", "create", "--title", "x", "--brief-file", "-"]
         self.fails(3, *base, "--channel", "nowhere", stdin="b")

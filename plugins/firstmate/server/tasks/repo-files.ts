@@ -32,7 +32,8 @@ async function lstatOrNull(path: string): Promise<Stats | null> {
   try {
     return await lstat(path);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
     throw error;
   }
 }
@@ -157,6 +158,9 @@ export async function copyRepoFilesForWorktree(
   if (!(await isRealDirectory(home)) || !(await isRealDirectory(join(home, "repos")))) {
     return { repo: null, copied: [], skipped: [] };
   }
+
+  // A workspace on another machine has no directory here; there is nothing to copy into.
+  if ((await lstatOrNull(worktree.path)) === null) return { repo: null, copied: [], skipped: [] };
 
   const realHome = await realpath(home);
   const realRepos = join(realHome, "repos");

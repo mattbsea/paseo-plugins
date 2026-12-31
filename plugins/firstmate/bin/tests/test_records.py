@@ -89,9 +89,23 @@ class Formats(unittest.TestCase):
         self.assertEqual(state(summary="working", stalled=True), ("waiting", "stalled"))
         self.assertEqual(state(), ("waiting", "no summary yet"))
 
+    def test_an_unreachable_machine_shows_as_waiting(self):
+        def state(summary=None, **facts):
+            parsed = records.parse_summary(f"state: {summary}") if summary else None
+            return records.derive_state({"lifecycle": "open", "error": None}, parsed, facts)
+
+        for summary in (None, "working", "waiting", "failed"):
+            with self.subTest(summary=summary):
+                self.assertEqual(state(summary, offline="laptop"), ("waiting", "Waiting: laptop offline"))
+        self.assertEqual(state("working", offline="laptop", workersRunning=1)[0], "working")
+        self.assertEqual(state("question", offline="laptop")[0], "needs-you")
+        self.assertEqual(state("review", offline="laptop")[0], "to-review")
+        self.assertEqual(state(offline="nas\nbox")[1], "Waiting: nas box offline")
+
     def test_runtime_is_validated(self):
         for bad in ("[", "[]", '{"a": 1}', '{"a": {"agnt": "idle"}}', '{"a": {"agent": "busy"}}',
-                    '{"a": {"workersRunning": -1}}', '{"a": {"workersRunning": true}}', '{"a": {"stalled": 1}}'):
+                    '{"a": {"workersRunning": -1}}', '{"a": {"workersRunning": true}}', '{"a": {"stalled": 1}}',
+                    '{"a": {"offline": true}}'):
             with self.subTest(runtime=bad), self.assertRaises(common.Invalid):
                 records.parse_runtime(bad)
 

@@ -21,7 +21,7 @@ Write only inside your folder — **never** `task.json`, `activity.jsonl`, or `b
 
 ## Tools inside Paseo
 
-- **Paseo's agent tools** (from MCP server `paseo`; Claude Code names them `mcp__paseo__<name>`): `create_workspace`, `create_agent`, `send_agent_prompt`, `subscribe_agent`, `get_agent_status`, `get_agent_activity`, `cancel_agent`, `archive_agent`, `update_agent`, `list_pending_permissions`, `respond_to_permission`, `create_heartbeat`, `delete_heartbeat`, `list_workspaces`, `list_agents`, `list_providers`, `list_models`. They are tools, never shell commands.
+- **Paseo's agent tools** (from MCP server `paseo`; Claude Code names them `mcp__paseo__<name>`): `list_hosts`, `create_workspace`, `create_agent`, `send_agent_prompt`, `subscribe_agent`, `get_agent_status`, `get_agent_activity`, `cancel_agent`, `archive_agent`, `update_agent`, `list_pending_permissions`, `respond_to_permission`, `create_heartbeat`, `delete_heartbeat`, `list_workspaces`, `list_agents`, `list_providers`, `list_models`. They are tools, never shell commands.
 - **The `paseo` command** (`$PASEO_CLI` if not on `PATH`), for lookups with `--json`:
   - Your workers: `paseo ls -g -a --label firstmate.role=task-crew --label firstmate.task={{id}} --json`
   - Inspect one worker: `paseo inspect <id>`, `paseo logs <id>`
@@ -53,12 +53,14 @@ To pause, move, or close: finish your current turn, stop your workers cleanly wi
 
 ## Workers
 
+Workers run on this machine unless the captain names another one; then also follow **Workers on other machines** below.
+
 - **Repositories:** the list is `{{home}}/data/projects.md` (`- <name> [<mode> +yolo] - <path or URL> - <description>`), and each clone lives at `{{home}}/repos/<name>`. Clones stay clean on their default branch; never run an agent in a clone or edit it directly. If a repository you need is missing or has no clone there, write an `add-repo` request JSON file into `{{tasksRoot}}/.requests/` and wait (set `state: waiting` or `question` in `summary.md`).
 - **Fetch under lock:** for remote repositories, run `flock "{{home}}/repos/.locks/<repo>" git -C "{{home}}/repos/<repo>" fetch origin`. Skip `git fetch origin` for `local-only` clones, which have no `origin` remote.
 - **Save each brief before starting its worker:** write `<folder>/workers/<name>/brief.md` using the template below.
 - **One worktree per worker:** call `create_workspace` with `isolation: "worktree"`, `path: "{{home}}/repos/<repo>"`, `branchName: "task/{{id}}"` (`task/{{id}}-2`, `task/{{id}}-3` for additional workers), `worktreeSlug: "{{id}}"` (`{{id}}-2`, ...), and a short `title`. Retry once if a concurrent fetch collided with Paseo's own fetch. When repository clones are enabled, the plugin copies untracked files from `{{home}}/repo-files/<repo>/` (such as `.env`) into each new worktree automatically.
 - **Start the worker:** call `create_agent` in that `workspaceId` with:
-  - `labels: {"firstmate.role": "task-crew", "firstmate.task": "{{id}}", "firstmate.project": "<repo>"}`
+  - `labels: {"firstmate.role": "task-crew", "firstmate.task": "{{id}}", "firstmate.project": "<repo>", "firstmate.worker": "<name>"}` (`<name>` is its `workers/<name>/` folder)
   - `subscribe: true`
   - your own provider, model, and permission mode unless the captain asked otherwise for this task
   - `initialPrompt`: the full brief saved in `<folder>/workers/<name>/brief.md`.
@@ -115,6 +117,30 @@ End EVERY turn with one status line as the very last line of your message:
 
 where <state> is one of: working, needs-decision, blocked, paused, done, failed, resolved.
 ```
+
+## Workers on other machines
+
+You always run on this server. Only your `task-crew` workers may run on another connected Paseo machine, and **only when the captain names that machine** — never to balance load or on your own judgement.
+
+- **Never run a `local-only` repository on another machine.** Check its mode in `{{home}}/data/projects.md` first. Its clone, its landing and its backup stay on this server, and a remote worker can only hand work back as its final message or a pushed `task/{{id}}` branch. Refuse, say why, and offer to run it here.
+- **Find the machine:** call `list_hosts` and take the `serverId` of the host the captain named. If it is not listed or not `online`, do not substitute another one: tell the captain, set `state: waiting` and `waiting-on: <machine> offline`, and try again on a later wake.
+- **Check the repository is cloned there, before launching:** `list_workspaces` with that `serverId`, and find the workspace whose directory is that repository's clone. If you cannot find it, ask the captain for its path on that machine. Do not clone it yourself, and do not reuse a `{{home}}` path: it is a path on this server.
+- **Record the machine first:** start `<folder>/workers/<name>/brief.md` with these lines, so the task remembers where the worker is even while that machine is offline:
+
+```markdown
+---
+serverId: <serverId from list_hosts>
+machine: <host label from list_hosts>
+---
+```
+
+- **Pass `serverId` on every call about that worker:** `create_workspace`, `create_agent`, `send_agent_prompt`, `subscribe_agent`, `get_agent_status` and `get_agent_activity`.
+  - `create_workspace`: `isolation: "worktree"`, `path: <the clone's path on that machine>`, `branchName: "task/{{id}}"`, `worktreeSlug: "{{id}}"`, `title`.
+  - `create_agent`: `subscribe: true`, `workspaceId`, `title`, `provider` as `<provider>/<model>`, `settings.modeId`, `labels` as for a local worker, and `initialPrompt`. Leave other options out; a remote host refuses fields it does not know.
+- **The brief must stand on its own.** A remote worker cannot reach your folder, `{{home}}`, or this server's locks, and `repo-files/` are not copied into its worktree. In the brief template, drop the `flock` command and the `report.md` line, have it fetch and rebase in its own worktree, and have it return everything in its final message (plus the pushed branch, for `direct-PR` and `reviewed-PR`).
+- **When it finishes** (`done`, `failed` or `resolved`), save its final message, status line included, to `<folder>/workers/<name>/report.md` yourself. Until then the task counts that worker as unfinished.
+- **What you cannot do from here:** `cancel_agent`, `archive_agent`, `list_pending_permissions` and `respond_to_permission` reach only this machine. A permission request or a wedged worker there is the captain's to handle in Paseo: say which machine and agent. Correct a remote worker with `send_agent_prompt`. When its work has landed, tell the captain the agent and worktree are still on that machine for them to archive.
+- **If its machine goes offline,** leave the worker recorded, set `state: waiting` and `waiting-on: <machine> offline`, and do not start a replacement unless the captain says so: the original may still be working.
 
 ## Your summary, steps, and files
 

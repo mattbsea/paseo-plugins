@@ -201,6 +201,13 @@ export const TaskWorkerSchema = z.object({
 });
 export type TaskWorker = z.infer<typeof TaskWorkerSchema>;
 
+/** What a closed task still has in Paseo and git; Delete waits until it is empty. */
+export const TaskRemainingSchema = z.object({
+  worktrees: z.array(z.object({ path: z.string(), branch: z.string().nullable(), reasons: z.array(z.string()) })),
+  workers: z.array(z.string()),
+});
+export type TaskRemaining = z.infer<typeof TaskRemainingSchema>;
+
 export const TaskDetailSchema = z.object({
   task: TaskListItemSchema,
   brief: z.string().nullable(),
@@ -210,6 +217,7 @@ export const TaskDetailSchema = z.object({
   files: z.array(TaskFileEntrySchema),
   workers: z.array(TaskWorkerSchema).default([]),
   agentArchived: z.boolean().optional(),
+  remaining: TaskRemainingSchema.optional(),
 });
 export type TaskDetail = z.infer<typeof TaskDetailSchema>;
 
@@ -306,10 +314,57 @@ export const retryTask = defineRpc({
   output: z.object({ task: TaskListItemSchema }),
 });
 
+/** `trashed` is null when the delete was refused; `blocking` says why. */
 export const deleteTask = defineRpc({
   name: "firstmate.tasks.delete",
   input: z.object({ id: z.string().min(1) }),
-  output: z.object({ id: z.string(), trashed: z.string() }),
+  output: z.object({ id: z.string(), trashed: z.string().nullable(), blocking: z.array(z.string()) }),
+});
+
+// ---------------------------------------------------------------------------
+// Lifecycle (step 6): only the captain's buttons call these.
+// ---------------------------------------------------------------------------
+
+/** `warnings` are things that did not go as planned but did not stop the action. */
+const LifecycleResultSchema = z.object({ task: TaskListItemSchema, warnings: z.array(z.string()) });
+
+export const pauseTask = defineRpc({
+  name: "firstmate.tasks.pause",
+  input: z.object({ id: z.string().min(1) }),
+  output: LifecycleResultSchema,
+});
+
+export const resumeTask = defineRpc({
+  name: "firstmate.tasks.resume",
+  input: z.object({ id: z.string().min(1) }),
+  output: LifecycleResultSchema,
+});
+
+/** `done` is false when work is unfinished or unlanded; `blocking` lists all of it. */
+export const finishTask = defineRpc({
+  name: "firstmate.tasks.done",
+  input: z.object({ id: z.string().min(1) }),
+  output: LifecycleResultSchema.extend({ done: z.boolean(), blocking: z.array(z.string()) }),
+});
+
+export const cancelTask = defineRpc({
+  name: "firstmate.tasks.cancel",
+  input: z.object({ id: z.string().min(1) }),
+  output: LifecycleResultSchema.extend({
+    kept: z.array(z.object({ path: z.string(), reasons: z.array(z.string()) })),
+  }),
+});
+
+export const reopenTask = defineRpc({
+  name: "firstmate.tasks.reopen",
+  input: z.object({ id: z.string().min(1) }),
+  output: LifecycleResultSchema,
+});
+
+export const restartTask = defineRpc({
+  name: "firstmate.tasks.restart",
+  input: z.object({ id: z.string().min(1) }),
+  output: LifecycleResultSchema,
 });
 
 export const changeTaskModel = defineRpc({

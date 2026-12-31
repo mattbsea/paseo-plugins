@@ -10,7 +10,7 @@ import { resolveTasksRoot } from "../config";
 import { closingText } from "../fleet";
 import type { PaseoApi, TimelineEntry, TimelineItem } from "../host-types";
 import { runFmTasks } from "./command";
-import { INITIAL_PROMPT_ID_PREFIX } from "./launch";
+import { INITIAL_PROMPT_ID_PREFIX, LIFECYCLE_PROMPT_ID_PREFIX } from "./launch";
 import { TASKS_REQUEST_MESSAGE_ID_PREFIX } from "./requests";
 
 const MAX_LOG_TEXT_CHARS = 4000;
@@ -30,7 +30,8 @@ function isInjectedMessage(text: string, clientMessageId?: string): boolean {
   if (
     typeof clientMessageId === "string" &&
     (clientMessageId.startsWith(WATCH_MESSAGE_ID_PREFIX) ||
-      clientMessageId.startsWith(TASKS_REQUEST_MESSAGE_ID_PREFIX))
+      clientMessageId.startsWith(TASKS_REQUEST_MESSAGE_ID_PREFIX) ||
+      clientMessageId.startsWith(LIFECYCLE_PROMPT_ID_PREFIX))
   ) {
     return true;
   }

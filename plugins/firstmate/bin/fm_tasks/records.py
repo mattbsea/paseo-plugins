@@ -213,7 +213,9 @@ def derive_state(task, summary, facts, moving_to=None):
     state = summary["state"] if summary else None
     if task.get("error"):
         return "needs-you", task["error"]
-    if facts.get("agent") in ("error", "gone"):
+    # "gone" is also how every agent reads after a daemon restart, until it is sent to. A task with no
+    # message yet must keep its chat, which is the way to send one, and must not call the captain.
+    if facts.get("agent") == "error" or (facts.get("agent") == "gone" and not task.get("awaitingBrief")):
         return "needs-you", f"agent {facts['agent']}"
     if facts.get("permission"):
         return "needs-you", "waiting on a permission"
@@ -221,6 +223,8 @@ def derive_state(task, summary, facts, moving_to=None):
         return "needs-you", summary["hold"]
     if is_running(facts) or lifecycle == "starting":
         return "working", (summary or {}).get("now") or None
+    if task.get("awaitingBrief"):
+        return "waiting", "No message yet"
     if state == "review":
         return "to-review", summary["now"] or None
     if facts.get("offline"):

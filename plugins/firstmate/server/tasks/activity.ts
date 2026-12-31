@@ -28,7 +28,7 @@ function clipText(text: string): string {
   return trimmed.length <= MAX_LOG_TEXT_CHARS ? trimmed : `${trimmed.slice(0, MAX_LOG_TEXT_CHARS - 1)}…`;
 }
 
-function isInjectedMessage(text: string, clientMessageId?: string): boolean {
+export function isInjectedMessage(text: string, clientMessageId?: string): boolean {
   if (
     typeof clientMessageId === "string" &&
     (clientMessageId.startsWith(WATCH_MESSAGE_ID_PREFIX) ||

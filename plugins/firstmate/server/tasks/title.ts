@@ -574,6 +574,31 @@ export interface ApplyTitleInput {
   hooks: LaunchHooks;
 }
 
+/** Shows a new title on the task's desk and agent. Best effort: the record is what counts. */
+export async function retitleTaskSurfaces(
+  paseo: PaseoApi,
+  task: { id: string; workspaceId: string | null; agentId: string | null },
+  title: string,
+  hooks: LaunchHooks,
+): Promise<void> {
+  if (task.workspaceId !== null) {
+    const ws = paseo.workspaces.ref(task.workspaceId) as {
+      setTitle?: (title: string | null) => Promise<unknown>;
+    };
+    if (typeof ws.setTitle === "function") {
+      await ws.setTitle(title).catch((error: unknown) => {
+        console.warn(`[firstmate] could not rename workspace ${task.workspaceId} for ${task.id}:`, error);
+      });
+    }
+  }
+
+  if (task.agentId !== null) {
+    await (hooks.setAgentTitle ?? defaultSetAgentTitle)(task.agentId, title).catch((error: unknown) => {
+      console.warn(`[firstmate] could not rename agent ${task.agentId} for ${task.id}:`, error);
+    });
+  }
+}
+
 export async function applySummarizedTaskTitle(
   input: ApplyTitleInput,
 ): Promise<"renamed" | "skipped" | "moving"> {
@@ -599,24 +624,7 @@ export async function applySummarizedTaskTitle(
       throw error;
     }
 
-    if (current.workspaceId !== null) {
-      const ws = input.paseo.workspaces.ref(current.workspaceId) as {
-        setTitle?: (title: string | null) => Promise<unknown>;
-      };
-      if (typeof ws.setTitle === "function") {
-        await ws.setTitle(input.nextTitle).catch((error: unknown) => {
-          console.warn(`[firstmate] could not rename workspace ${current.workspaceId} for ${input.taskId}:`, error);
-        });
-      }
-    }
-
-    if (current.agentId !== null) {
-      await (input.hooks.setAgentTitle ?? defaultSetAgentTitle)(current.agentId, input.nextTitle).catch(
-        (error: unknown) => {
-          console.warn(`[firstmate] could not rename agent ${current.agentId} for ${input.taskId}:`, error);
-        },
-      );
-    }
+    await retitleTaskSurfaces(input.paseo, current, input.nextTitle, input.hooks);
 
     return "renamed";
   });

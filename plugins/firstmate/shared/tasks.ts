@@ -111,6 +111,8 @@ export const TaskListItemSchema = z.object({
   summary: TaskSummarySchema.nullable(),
   /** Still idle after being nudged for saying it is working: the page offers **Nudge**. */
   stalled: z.boolean().optional(),
+  /** Opened from Add a task and not yet sent a message: it has no brief. */
+  awaitingBrief: z.boolean().optional(),
 });
 export type TaskListItem = z.infer<typeof TaskListItemSchema>;
 
@@ -186,6 +188,8 @@ export const TasksOverviewSchema = z.object({
   /** The same `data/suggestions.md` entries the board shows. */
   suggestions: z.array(SuggestionSchema),
   scheduled: z.array(ScheduledTaskSchema),
+  /** The limit of tasks working at once is reached, so a new one is queued. */
+  atLimit: z.boolean().optional(),
 });
 export type TasksOverview = z.infer<typeof TasksOverviewSchema>;
 
@@ -317,13 +321,19 @@ export const setChannelArchived = defineRpc({
 
 export const createTask = defineRpc({
   name: "firstmate.tasks.create",
-  input: z.object({
-    channel: z.string().min(1).default("general"),
-    title: z.string().optional(),
-    brief: z.string().min(1),
-    later: z.boolean().default(false),
-    from: TaskCreatedFromSchema.default("screen"),
-  }),
+  input: z
+    .object({
+      channel: z.string().min(1).default("general"),
+      title: z.string().optional(),
+      brief: z.string().default(""),
+      later: z.boolean().default(false),
+      from: TaskCreatedFromSchema.default("screen"),
+      /** No brief yet: start the agent silent, and take the first message in its chat as the brief. */
+      awaitBrief: z.boolean().optional(),
+    })
+    .refine((input) => (input.awaitBrief === true ? input.brief === "" && !input.later : input.brief !== ""), {
+      message: "A task needs a brief, unless its first message is to be the brief and it starts now.",
+    }),
   output: z.object({ task: TaskListItemSchema }),
 });
 

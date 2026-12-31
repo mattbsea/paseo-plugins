@@ -20,6 +20,7 @@ import { sendWithoutInterrupting } from "../send";
 import { TEMPLATES, message } from "../templates";
 import { assertNoAncestorInstructionFiles } from "./ancestors";
 import { FmTasksError, runFmTasks } from "./command";
+import { captureFirstMessage } from "./first-message";
 import { isRealDirectory } from "./index-file";
 import {
   LIFECYCLE_PROMPT_ID_PREFIX,
@@ -726,6 +727,7 @@ export async function moveTask(
   hooks: MoveHooks = {},
   options: MoveOptions = {},
 ): Promise<MoveOutcome> {
+  await captureFirstMessage(paseo, readConfig, tasksRoot, id, hooks);
   const journal = await startMove(tasksRoot, id, to);
   return finishMove(paseo, readConfig, tasksRoot, journal, hooks, options);
 }
@@ -743,6 +745,7 @@ export async function beginTaskMove(
   to: string,
   hooks: MoveHooks = {},
 ): Promise<{ task: TaskListItem; accepted: true; warnings: string[] }> {
+  await captureFirstMessage(paseo, readConfig, tasksRoot, id, hooks);
   const journal = await startMove(tasksRoot, id, to);
   const task = await currentTask(paseo, tasksRoot, id, hooks);
   void finishMove(paseo, readConfig, tasksRoot, journal, hooks, { notifyMate: true })

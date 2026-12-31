@@ -57,7 +57,7 @@ def _runtime(args):
     return None if args.runtime is None else records.parse_runtime(_input(args.runtime))
 
 
-def _overview(store, runtime):
+def _overview(store, runtime, limit=None):
     ch = channels.listing(store)
     tk = tasks.listing(store, None, False, runtime)
     return {
@@ -66,6 +66,7 @@ def _overview(store, runtime):
         "needsUser": tk["needsUser"],
         "brokenChannels": ch["broken"],
         "brokenTasks": tk["broken"],
+        "full": tasks._full(store, limit, runtime),
     }
 
 
@@ -112,6 +113,14 @@ def build_parser():
     slug = arg("slug", help="channel slug")
     repo = arg("name", help="repository name, as in data/projects.md")
     limit = arg("--limit", type=int, help="tasks working at once; needs --runtime")
+    command(
+        top,
+        "overview",
+        "every channel and task in one call",
+        lambda a: _overview(_store(a), _runtime(a), a.limit),
+        limit,
+        runtime,
+    )
     idle = arg("--agents-idle", action="store_true", help="the caller has stopped or quieted the task's agents")
     used = arg(
         "--worktree",
@@ -122,13 +131,6 @@ def build_parser():
 
     command(top, "init", "make the tasks folder and the general channel", lambda a: channels.init(_store(a)))
     command(top, "check", "report broken records", lambda a: check.run(_store(a)))
-    command(
-        top,
-        "overview",
-        "every channel and task in one call",
-        lambda a: _overview(_store(a), _runtime(a)),
-        runtime,
-    )
 
     channel = group("channel", "create, rename, archive and delete channels")
     command(channel, "list", "every channel", lambda a: channels.listing(_store(a)))
@@ -175,22 +177,33 @@ def build_parser():
     task = group("task", "create tasks and move them through their lifecycle")
     command(
         task,
+        "brief",
+        "record the first message of a task created with --await-brief",
+        lambda a: tasks.set_brief(_store(a), a.id, _input(a.brief_file), a.title),
+        identifier,
+        arg("--brief-file", required=True, help="the brief, or -"),
+        arg("--title"),
+    )
+    command(
+        task,
         "create",
         "file a task (starting, or queued); the caller then makes the desk and agent",
         lambda a: tasks.create(
             _store(a),
             a.channel,
             a.title,
-            _input(a.brief_file),
+            "" if a.await_brief else _input(a.brief_file),
             a.created_from,
             a.later,
             a.limit,
             _runtime(a),
             a.watch,
+            a.await_brief,
         ),
         arg("--channel", default="general"),
         arg("--title", required=True),
-        arg("--brief-file", required=True, help="the request as given, or -"),
+        arg("--brief-file", help="the request as given, or -; required without --await-brief"),
+        arg("--await-brief", action="store_true", help="the brief is the first message in the task's chat"),
         arg("--from", dest="created_from", default="screen", help=", ".join(records.CREATED_FROM)),
         arg("--later", action="store_true", help="queue it"),
         arg("--watch", help="with --from recurring: the watch that filed it, kept in the task's history"),

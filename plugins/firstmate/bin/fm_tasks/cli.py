@@ -217,6 +217,14 @@ def build_parser():
     )
     command(
         task,
+        "rename",
+        "change the title shown; no path or id moves",
+        lambda a: tasks.rename(_store(a), a.id, a.title),
+        identifier,
+        arg("title"),
+    )
+    command(
+        task,
         "start",
         "queued -> starting",
         lambda a: tasks.start(_store(a), a.id, a.limit, _runtime(a)),

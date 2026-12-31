@@ -76,6 +76,7 @@ import {
   retryFailedTask,
   sendTaskAgentPrompt,
   startQueuedTask,
+  type LaunchHooks,
 } from "./launch";
 import { cancelTask, deleteTask, finishTask, pauseTask, remainingWork, reopenTask, resumeTask } from "./lifecycle";
 import { beginTaskMove, moveTask, recoverMoves } from "./move";
@@ -91,6 +92,7 @@ import {
 import { CHANNEL_SLUG_RE, TaskRequestsProcessor, type MoveTaskHook } from "./requests";
 import { StallTracker } from "./stall";
 import { TaskSupervisor } from "./supervise";
+import { TaskTitleSummarizer } from "./title";
 
 const MAX_TASK_FILES = 200;
 const MAX_WORKER_DOC_SCAN_BYTES = 65_536;
@@ -489,6 +491,10 @@ function formatActivityText(event: Record<string, unknown>): string {
     const to = firstString(event.to);
     if (from !== null && to !== null) return `Moved from #${from} to #${to}.`;
     return explicit ?? "Moved.";
+  }
+  if (type === "title") {
+    const to = firstString(event.to, event.title);
+    return to !== null ? `Titled "${to}".` : (explicit ?? "Title updated.");
   }
   if (type === "state") {
     const state = firstString(event.state);
@@ -1118,10 +1124,14 @@ export function registerTasks(
     return prWatchTaskWarning(resolveHome(await readConfig()));
   }
 
-  const launchHooks = {
+  const titleSummarizer = new TaskTitleSummarizer();
+  const launchHooks: LaunchHooks = {
     collectRuntime,
     rootExists,
     markMessageLogged: (agentId: string, messageId: string) => activity.markMessageLogged(agentId, messageId),
+    onTaskCreatedForTitle: (input) => {
+      titleSummarizer.enqueue({ ...input, hooks: launchHooks });
+    },
   };
 
   let recoveryStarted = false;
@@ -1187,6 +1197,7 @@ export function registerTasks(
     }
     requests.remember(paseo);
     supervisor.remember(paseo);
+    titleSummarizer.remember(paseo, readConfig, launchHooks);
   };
 
   async function ready(paseo: PaseoApi): Promise<void> {
@@ -1410,6 +1421,7 @@ export function registerTasks(
     remember,
     prWatchWarning,
     stop() {
+      titleSummarizer.stop();
       supervisor.stop();
       for (const off of offPermissions) off();
       stopRequests();

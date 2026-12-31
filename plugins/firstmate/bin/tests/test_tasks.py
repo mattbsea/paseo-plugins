@@ -327,6 +327,50 @@ class Tasks(Case):
         self.fails(2, "task", "log", identifier, "--type", "x", "--data", "{")
         self.fails(3, "task", "log", "nothing-abcd", "--type", "x")
 
+    def test_rename(self):
+        queued = self.create("Initial queued prompt", "general", "--later")
+        opened = self.open_task("Initial open prompt")
+        done = self.open_task("Initial done prompt")
+        self.fm("task", "done", done, "--agents-idle")
+
+        for identifier, previous, renamed in (
+            (queued, "Initial queued prompt", "Concise queued title"),
+            (opened, "Initial open prompt", "Concise open title"),
+            (done, "Initial done prompt", "Concise done title"),
+        ):
+            with self.subTest(identifier=identifier):
+                before_folder = self.folder(identifier)
+                before_brief = self.read(os.path.join(before_folder, "brief.md"))
+                result = self.fm("task", "rename", identifier, renamed)
+                self.assertTrue(result["changed"])
+                self.assertEqual(result["task"]["id"], identifier)
+                self.assertEqual(result["task"]["title"], renamed)
+                self.assertEqual(result["folder"], before_folder)
+                self.assertEqual(self.read(os.path.join(before_folder, "brief.md")), before_brief)
+                stored = json.loads(self.read(os.path.join(before_folder, "task.json")))
+                self.assertEqual(stored["title"], renamed)
+                events = self.fm("task", "show", identifier, "--activity")["task"]["activity"]
+                title_events = [e for e in events if e["type"] == "title"]
+                self.assertEqual(len(title_events), 1)
+                self.assertEqual((title_events[0]["from"], title_events[0]["to"]), (previous, renamed))
+
+                noop = self.fm("task", "rename", identifier, renamed)
+                self.assertFalse(noop["changed"])
+                events_after = self.fm("task", "show", identifier, "--activity")["task"]["activity"]
+                self.assertEqual(len([e for e in events_after if e["type"] == "title"]), 1)
+
+        self.assertEqual(self.fm("check")["problems"], [])
+
+        for bad_title in ("", "   ", "line one\nline two", "a\x00b", "x" * 201):
+            with self.subTest(bad_title=bad_title):
+                self.fails(2, "task", "rename", opened, bad_title)
+        self.fails(2, "task", "rename", "../../etc", "Valid title")
+        self.fails(3, "task", "rename", "missing-abcd", "Valid title")
+
+        self.fm("channel", "create", "Garden")
+        self.fm("move", "start", opened, "--to", "garden")
+        self.refused("task", "rename", opened, "Blocked during move", containing="being moved")
+
     def test_concurrent_writers_lose_no_line(self):
         identifier = self.open_task()
         script = [sys.executable, os.path.join(BIN, "fm-tasks"), "--tasks-root", self.root,

@@ -107,6 +107,8 @@ vi.mock("@tanstack/react-query", () => ({
   useQueryClient: () => ({ invalidateQueries: async () => {}, setQueryData() {} }),
 }));
 
+import { Platform } from "react-native";
+
 import { groupTasksList, nextRunLabel, otherChannelTasks, previewChannelSlug, taskWorkerDisplay } from "./format";
 import { TaskPage } from "./page";
 import { TasksScreen } from "./screen";
@@ -460,11 +462,26 @@ describe("TasksScreen", () => {
         } as never),
       );
     });
+    expect(button(tree, "Details")).toBeDefined();
+    expect(button(tree, "Hide details")).toBeUndefined();
+    const initialText = collectText(tree.toJSON());
+    expect(initialText).toContain("Needs you");
+    expect(initialText).toContain("Plan the raised-bed irrigation");
+    expect(initialText).toContain("Drip line or soaker hose?");
+    expect(initialText).toContain("Drip");
+    expect(initialText).toContain("Later");
+    expect(initialText).toContain("Add");
+    expect(initialText).not.toContain("Workers");
+    expect(initialText).not.toContain("Check the timer outputs");
+    expect(initialText).not.toContain("report.md");
+    expect(initialText).not.toContain("brief.md");
+    expect(tree.root.findAllByType("AgentChat" as never)).toHaveLength(1);
+
+    act(() => {
+      button(tree, "Details")!.props.onPress();
+    });
+    expect(button(tree, "Hide details")).toBeDefined();
     const text = collectText(tree.toJSON());
-    expect(text).toContain("Needs you");
-    expect(text).toContain("Plan the raised-bed irrigation");
-    expect(text).toContain("Drip line or soaker hose?");
-    expect(text).toContain("Drip");
     expect(text).toContain("Workers");
     expect(text).toContain("Check the timer outputs");
     expect(text).toContain("Outlet 2 is free");
@@ -472,9 +489,6 @@ describe("TasksScreen", () => {
     expect(text).toContain("needs input");
     expect(text).toContain("report.md");
     expect(text).toContain("brief.md");
-    expect(text).toContain("Later");
-    expect(text).toContain("Add");
-    expect(tree.root.findAllByType("AgentChat" as never)).toHaveLength(1);
 
     // Change model and Open in Paseo sit behind the header's `⋯`.
     act(() => {
@@ -1355,6 +1369,15 @@ describe("iOS keyboard and embedded AgentChat layout", () => {
       );
     });
 
+    expect(findTestIdViews(tree, "firstmate-task-details-overlay")).toHaveLength(0);
+    expect(button(tree, "Details")).toBeDefined();
+    expect(button(tree, "Hide details")).toBeUndefined();
+
+    act(() => {
+      button(tree, "Details")!.props.onPress();
+    });
+    expect(button(tree, "Hide details")).toBeDefined();
+
     const overlays = findTestIdViews(tree, "firstmate-task-details-overlay");
     expect(overlays).toHaveLength(1);
     const overlay = overlays[0]!;
@@ -1393,6 +1416,113 @@ describe("iOS keyboard and embedded AgentChat layout", () => {
     });
     expect(findTestIdViews(tree, "firstmate-task-details-overlay")).toHaveLength(1);
     act(() => tree.unmount());
+  });
+
+  it("hides live task details by default across compact and wide layouts and resets when taskId changes", () => {
+    const previousOs = Platform.OS;
+    const secondTask = task("t-kb-2", "garden", "Fix drawer scroll offset", {
+      agentId: "agent-live-2",
+      provider: "claude",
+      model: "claude-sonnet-4-5",
+      state: "working",
+      detail: "Checking scroll bounds",
+      summary: {
+        state: "working",
+        hold: null,
+        actions: [],
+        waitingOn: null,
+        prs: [],
+        repos: [{ name: "paseo-plugins", branch: "task/kb-2" }],
+        updated: "2026-12-30T14:05:00Z",
+        goal: "Second task details goal.",
+        now: "Measuring drawer height.",
+        decisions: "",
+        forOtherTasks: "",
+      },
+    });
+    const secondDetail: TaskDetail = {
+      task: secondTask,
+      brief: "Second task brief.",
+      steps: [],
+      updates: [],
+      files: [],
+      workers: [],
+      agentArchived: false,
+    };
+
+    try {
+      for (const os of ["ios", "web"] as const) {
+        (Platform as { OS: string }).OS = os;
+        for (const compact of [false, true]) {
+          mockState.overview = liveOverview;
+          mockState.detail = liveDetail;
+          let tree!: ReturnType<typeof create>;
+          act(() => {
+            tree = create(
+              createElement(TaskPage, {
+                theme: THEME,
+                compact,
+                taskId: liveTask.id,
+                channels: liveOverview.channels,
+                allTasks: [liveTask, secondTask],
+                pollSeconds: 5,
+                onBack() {},
+                onSelectChannel() {},
+                onSelectTask() {},
+              } as never),
+              { createNodeMock: () => WINDOW_NODE },
+            );
+          });
+
+          expect(button(tree, "Details")).toBeDefined();
+          expect(button(tree, "Hide details")).toBeUndefined();
+          expect(findTestIdViews(tree, "firstmate-task-details-overlay")).toHaveLength(0);
+          expect(collectText(tree.toJSON())).not.toContain("Keep AgentChat composer controls visible on iOS.");
+          act(() => tree.unmount());
+        }
+      }
+
+      (Platform as { OS: string }).OS = "web";
+      mockState.overview = { ...liveOverview, tasks: [liveTask, secondTask] };
+      mockState.detail = liveDetail;
+      const baseProps = {
+        theme: THEME,
+        compact: false,
+        channels: liveOverview.channels,
+        allTasks: [liveTask, secondTask],
+        pollSeconds: 5,
+        onBack() {},
+        onSelectChannel() {},
+        onSelectTask() {},
+      };
+      let tree!: ReturnType<typeof create>;
+      act(() => {
+        tree = create(
+          createElement(TaskPage, { ...baseProps, taskId: liveTask.id } as never),
+          { createNodeMock: () => WINDOW_NODE },
+        );
+      });
+
+      act(() => {
+        button(tree, "Details")!.props.onPress();
+      });
+      expect(button(tree, "Hide details")).toBeDefined();
+      expect(collectText(tree.toJSON())).toContain("Keep AgentChat composer controls visible on iOS.");
+
+      mockState.detail = secondDetail;
+      act(() => {
+        tree.update(createElement(TaskPage, { ...baseProps, taskId: secondTask.id } as never));
+      });
+      expect(button(tree, "Details")).toBeDefined();
+      expect(button(tree, "Hide details")).toBeUndefined();
+      const updatedText = collectText(tree.toJSON());
+      expect(updatedText).toContain("Fix drawer scroll offset");
+      expect(updatedText).not.toContain("Second task details goal.");
+      expect(findTestIdViews(tree, "firstmate-task-details-overlay")).toHaveLength(0);
+      act(() => tree.unmount());
+    } finally {
+      (Platform as { OS: string }).OS = previousOs;
+    }
   });
 
   it("pads TasksScreen listPane above the iOS keyboard without padding the outer screen or TaskPage", () => {

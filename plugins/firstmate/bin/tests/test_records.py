@@ -87,6 +87,9 @@ class Formats(unittest.TestCase):
         self.assertEqual(state(summary="waiting"), ("waiting", "the parts"))
         self.assertEqual(state(summary="failed"), ("waiting", "failed"))
         self.assertEqual(state(summary="working", stalled=True), ("waiting", "stalled"))
+        # Only a summary that says working is stalled: what an agent says it waits for outranks the flag.
+        self.assertNotEqual(state(summary="waiting", stalled=True), ("waiting", "stalled"))
+        self.assertEqual(state(summary="review", stalled=True)[0], "to-review")
         self.assertEqual(state(), ("waiting", "no summary yet"))
 
     def test_an_unreachable_machine_shows_as_waiting(self):

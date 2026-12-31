@@ -227,7 +227,7 @@ def derive_state(task, summary, facts, moving_to=None):
         return "waiting", f"Waiting: {' '.join(facts['offline'].split())} offline"
     if summary is None:
         return "waiting", "no summary yet"
-    if facts.get("stalled"):
+    if facts.get("stalled") and state == "working":
         return "waiting", "stalled"
     if state == "failed":
         return "waiting", "failed"

@@ -265,6 +265,7 @@ under a shared **FirstMate Tasks** project, receives `data/task-charter.md` thro
 and respects the **Tasks working at once** queue limit (FIFO automatic drain, skipping **Later** tasks).
 The Files view also adds a **Home / Tasks** toggle while keeping `fm-tasks`-owned record files and `.requests/` read-only.
 When Tasks is supported on Paseo 0.22+, the first mate's rendered charter gains a **Tasks** section (`templates/parts/tasks.md`): it reads `.index.md` (written atomically by the plugin whenever Tasks is initialized), offers once before creating a task without dispatching anything until you say yes, writes only channel `notes.md` (shown read-only on the task page) and `.requests/*.json` (reversible actions only; `done`, `cancel`, and `delete` stay button-only), includes **Needs you** and **To review** tasks in Bearings **Captain's Call**, and never prompts or archives task agents or their workers.
+`pr-watch` also checks the `prs:` line of every open task (`FIRSTMATE_TASKS`), routing each `@task <id>` section to that task's agent (or to the first mate when there is no live agent, while warning on the board and Tasks list if your edited `watches/pr-watch` predates Tasks). The plugin sends Paseo notifications (opening the task) when a task newly enters **Needs you** or **To review**, and nudges open `state: working` tasks once after 30 idle minutes before showing **stalled** with a **Nudge** button.
 
 **Suggested** and **Scheduled** follow the channels on the list. **Suggested** holds the same suggestions
 as the board: **Start** makes a task from one in the channel you are viewing (General when viewing all),
@@ -305,7 +306,7 @@ Nothing is ever forced: no worktree with uncommitted work is removed, and no bra
 branch counts as landed when its commits are in the repository's default branch (on `origin`, where it
 has one, fetched when Done finds something unlanded).
 
-PR watches, moving tasks, and repo management screens are not built yet; the existing FirstMate board
+Moving tasks and repo management screens are not built yet; the existing FirstMate board
 and first mate behave as before. Polling never creates the tasks directory until you turn Tasks on,
 add a channel, or add a task.
 

@@ -1,8 +1,9 @@
 /**
  * RPC contracts and record shapes for FirstMate Tasks (channels, tasks, live
- * task pages and their workers, repository clones under `<home>/repos/`,
- * local-only landing under a lock with a backup bundle, leftover inspection,
- * and worktree safety checks).
+ * task pages, task workers including connected hosts, suggestions, recurring
+ * task watches, repository clones under `<home>/repos/`, local-only landing
+ * under a lock with a backup bundle, leftover inspection, and worktree safety
+ * checks).
  *
  * Every channel, task, and repository record is read and written by
  * `bin/fm-tasks` on the daemon; the app never writes files or re-implements
@@ -13,9 +14,11 @@ import { z } from "zod";
 
 import { AgentStatusSchema, CrewReportSchema, SuggestionSchema } from "./fleet";
 
+/** The Tasks screen's id: the client registers it, and a notification opens it. */
+export const TASKS_SCREEN_ID = "tasks";
+
 /** A channel's folder name. */
 export const CHANNEL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
-
 export const TASK_LIFECYCLES = ["queued", "starting", "open", "paused", "moving", "done", "cancelled"] as const;
 export const TaskLifecycleSchema = z.enum(TASK_LIFECYCLES);
 export type TaskLifecycle = z.infer<typeof TaskLifecycleSchema>;
@@ -106,6 +109,8 @@ export const TaskListItemSchema = z.object({
   detail: z.string().nullable(),
   updatedAt: z.string(),
   summary: TaskSummarySchema.nullable(),
+  /** Still idle after being nudged for saying it is working: the page offers **Nudge**. */
+  stalled: z.boolean().optional(),
 });
 export type TaskListItem = z.infer<typeof TaskListItemSchema>;
 
@@ -176,6 +181,8 @@ export const TasksOverviewSchema = z.object({
   needsUser: z.number().int(),
   brokenChannels: z.array(BrokenChannelSchema),
   brokenTasks: z.array(BrokenTaskSchema),
+  /** Why task pull requests are not being watched, or null. */
+  prWatchWarning: z.string().nullable().optional(),
   /** The same `data/suggestions.md` entries the board shows. */
   suggestions: z.array(SuggestionSchema),
   scheduled: z.array(ScheduledTaskSchema),
@@ -400,6 +407,12 @@ export const sendTaskPrompt = defineRpc({
     id: z.string().min(1),
     prompt: z.string().min(1),
   }),
+  output: z.object({ task: TaskListItemSchema }),
+});
+
+export const nudgeTask = defineRpc({
+  name: "firstmate.tasks.nudge",
+  input: z.object({ id: z.string().min(1) }),
   output: z.object({ task: TaskListItemSchema }),
 });
 

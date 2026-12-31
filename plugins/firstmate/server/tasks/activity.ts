@@ -12,6 +12,7 @@ import type { PaseoApi, TimelineEntry, TimelineItem } from "../host-types";
 import { runFmTasks } from "./command";
 import { INITIAL_PROMPT_ID_PREFIX, LIFECYCLE_PROMPT_ID_PREFIX } from "./launch";
 import { TASKS_REQUEST_MESSAGE_ID_PREFIX } from "./requests";
+import { NUDGE_MESSAGE_ID_PREFIX } from "./stall";
 
 const MAX_LOG_TEXT_CHARS = 4000;
 const MAX_TRACKED_MESSAGES = 5000;
@@ -31,6 +32,7 @@ function isInjectedMessage(text: string, clientMessageId?: string): boolean {
     typeof clientMessageId === "string" &&
     (clientMessageId.startsWith(WATCH_MESSAGE_ID_PREFIX) ||
       clientMessageId.startsWith(TASKS_REQUEST_MESSAGE_ID_PREFIX) ||
+      clientMessageId.startsWith(NUDGE_MESSAGE_ID_PREFIX) ||
       clientMessageId.startsWith(LIFECYCLE_PROMPT_ID_PREFIX))
   ) {
     return true;
@@ -40,6 +42,7 @@ function isInjectedMessage(text: string, clientMessageId?: string): boolean {
     trimmed.startsWith("<paseo-system>") ||
     trimmed.startsWith("<firstmate-board>") ||
     trimmed.startsWith("<firstmate-tasks-request>") ||
+    trimmed.startsWith("<firstmate-tasks-nudge>") ||
     /^<firstmate-watch(-dropped)?[\s>/]/.test(trimmed)
   );
 }
@@ -68,6 +71,9 @@ function latestTodoSteps(
 export class TaskActivityTracker {
   private readonly agentTags = new Map<string, AgentTag>();
   private readonly loggedMessages = new Set<string>();
+
+  /** `onUserMessage` hears of each message the captain wrote to a task in its chat. */
+  constructor(private readonly onUserMessage: (taskId: string) => Promise<void> = async () => {}) {}
 
   rememberAgent(agentId: string, labels: Readonly<Record<string, string>>): void {
     const role = labels[CREW_LABELS.role];
@@ -149,6 +155,7 @@ export class TaskActivityTracker {
           const text = item.text.trim();
           if (text === "") continue;
           this.addLogged(input.agentId, clientMessageId, entry.seqStart);
+          await this.onUserMessage(tag.taskId);
           await runFmTasks(input.tasksRoot, ["task", "log", tag.taskId, "--type", "message", "--data", "-"], {
             stdin: JSON.stringify({
               text: clipText(text),

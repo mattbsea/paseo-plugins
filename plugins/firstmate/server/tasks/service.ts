@@ -5,8 +5,11 @@
  * Polling never creates the tasks folder on disk: an uninitialized root
  * reports `initialized: false` until the user turns Tasks on or creates a
  * channel.
+ *
+ * The sweep behind notifications and the stall nudge is `supervise.ts`, wired up here.
  */
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { randomUUID } from "node:crypto";
 import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, relative } from "node:path";
 
@@ -25,6 +28,7 @@ import {
   finishTask as finishTaskRpc,
   initTasks as initTasksRpc,
   loadTasks as loadTasksRpc,
+  nudgeTask as nudgeTaskRpc,
   pauseTask as pauseTaskRpc,
   readTaskFile as readTaskFileRpc,
   renameChannel as renameChannelRpc,
@@ -40,6 +44,7 @@ import {
   type ScheduledTask,
   type TaskDetail,
   type TaskFileEntry,
+  type TaskListItem,
   type TaskStep,
   type TaskStepStatus,
   type TaskUpdateRow,
@@ -51,9 +56,12 @@ import { daemonSupportsTasks } from "../cli";
 import { resolveHome, resolveTasksRoot } from "../config";
 import { parseCrewReport } from "../crew-report";
 import { cleanRelative, readTextFile, resolveInHome } from "../files";
-import { ReportCache, listAgents } from "../fleet";
+import { pluginDir } from "../data-dir";
+import { ReportCache, fetchLiveAgent, listAgents } from "../fleet";
 import { isHomeReady, readSuggestions } from "../home";
 import type { PaseoAgent, PaseoApi } from "../host-types";
+import { isMidTurn } from "../mate";
+import { prWatchTaskWarning } from "../watch-files";
 import type { RecurringWatch } from "../watches";
 import { TaskActivityTracker, registerTaskActivityHooks } from "./activity";
 import { registerTaskOpenHook } from "./charter";
@@ -69,6 +77,7 @@ import {
   startQueuedTask,
 } from "./launch";
 import { cancelTask, deleteTask, finishTask, pauseTask, remainingWork, reopenTask, resumeTask } from "./lifecycle";
+import { TaskNotifier } from "./notifications";
 import { withOpenTasks } from "./recurring";
 import {
   EMPTY_REMOTE_SNAPSHOT,
@@ -78,6 +87,8 @@ import {
   type RemoteSnapshot,
 } from "./remote";
 import { CHANNEL_SLUG_RE, TaskRequestsProcessor, type MoveTaskHook } from "./requests";
+import { StallTracker } from "./stall";
+import { TaskSupervisor } from "./supervise";
 
 const MAX_TASK_FILES = 200;
 const MAX_WORKER_DOC_SCAN_BYTES = 65_536;
@@ -192,6 +203,23 @@ export async function collectTaskRuntime(
   return runtime;
 }
 
+/** The unarchived task agents and workers; throws when Paseo cannot list them. */
+async function listTaskAgents(paseo: PaseoApi): Promise<PaseoAgent[]> {
+  const lists = await Promise.all(
+    [CREW_LABELS.taskRole, CREW_LABELS.taskCrewRole].map((role) =>
+      listAgents(paseo, { labels: { [CREW_LABELS.role]: role } }),
+    ),
+  );
+  return lists.flat();
+}
+
+/** `stalled` on a task that is waiting only because it was nudged and did not carry on. */
+function markStalled(task: TaskListItem, runtime: Record<string, RuntimeEntry>): TaskListItem {
+  return runtime[task.id]?.stalled === true && task.state === "waiting" && task.summary?.state === "working"
+    ? { ...task, stalled: true }
+    : task;
+}
+
 async function rootExists(tasksRoot: string): Promise<boolean> {
   try {
     await lstat(tasksRoot);
@@ -271,7 +299,9 @@ export async function loadTasksOverview(
   const runtimeJson = JSON.stringify(runtime);
   try {
     const raw = await runFmTasks(tasksRoot, ["overview", "--runtime", "-"], { stdin: runtimeJson });
-    const tasks = TaskListItemSchema.array().parse(raw.tasks ?? []);
+    const tasks = TaskListItemSchema.array()
+      .parse(raw.tasks ?? [])
+      .map((task) => markStalled(task, runtime));
     const overview: TasksOverview = {
       supported: true,
       initialized: true,
@@ -426,6 +456,9 @@ function formatActivityText(event: Record<string, unknown>): string {
     const source = from === null ? "" : ` (${from}${watch === null ? "" : `: ${watch}`})`;
     if (channel !== null) return `Created in #${channel}${source}.`;
     return explicit ?? "Task created.";
+  }
+  if (type === "nudge") {
+    return "Nudged: nothing of this task was running.";
   }
   if (type === "message") {
     return explicit === null ? "You sent a message." : `You: ${explicit}`;
@@ -900,7 +933,7 @@ export async function loadTaskDetail(
     throw new Error(`fm-tasks returned no task data for ${id}.`);
   }
   const rawRecord = rawTask as Record<string, unknown>;
-  const task = TaskListItemSchema.parse(rawRecord);
+  const task = markStalled(TaskListItemSchema.parse(rawRecord), runtime);
   const { steps, updates } = normalizeActivity(rawRecord.activity);
 
   const { absolute: taskFolder } = await resolveInHome(tasksRoot, `${task.channel}/${task.id}`);
@@ -1003,6 +1036,8 @@ export async function readTaskProducedFile(tasksRoot: string, taskId: string, pa
 export interface TasksRegistration {
   drainQueue: (paseo: PaseoApi) => Promise<void>;
   remember: (paseo: PaseoApi) => void;
+  /** Why task pull requests are not watched, or null; nothing to say before Tasks is on. */
+  prWatchWarning: () => Promise<string | null>;
   stop: () => void;
 }
 
@@ -1015,7 +1050,8 @@ export function registerTasks(
     recurringWatches?: (() => Promise<RecurringWatch[]>) | undefined;
   } = {},
 ): TasksRegistration {
-  const activity = new TaskActivityTracker();
+  const stall = new StallTracker({ stateFile: join(pluginDir(), "task-stalls.json") });
+  const activity = new TaskActivityTracker((taskId) => stall.reset(taskId));
   // Dedicated ReportCache for task-crew workers so loadFleet's retain() never evicts them.
   const workerReports = new ReportCache();
   const recentWorkerIds = new Set<string>();
@@ -1035,7 +1071,50 @@ export function registerTasks(
   }
 
   const remoteHosts = new RemoteHosts();
-  const collectRuntime = async (paseo: PaseoApi) => collectTaskRuntime(paseo, await tasksRoot(), remoteHosts);
+  /** Host snapshot taken with the sweep's agent list, so offline workers are marked on that same pass. */
+  let sweepRemote = EMPTY_REMOTE_SNAPSHOT;
+
+  /** What runs now, with stalled tasks and workers on other machines marked. */
+  const collectRuntime = async (paseo: PaseoApi) =>
+    stall.apply(await collectTaskRuntime(paseo, await tasksRoot(), remoteHosts));
+
+  async function listSweepAgents(paseo: PaseoApi): Promise<PaseoAgent[]> {
+    const [local, remote] = await Promise.all([listTaskAgents(paseo), remoteHosts.snapshot(paseo)]);
+    sweepRemote = remote;
+    const remoteAgents = remote.workers
+      .filter((worker) => worker.hostOnline && !worker.agent.archivedAt)
+      .map((worker) => worker.agent);
+    return [...local, ...remoteAgents];
+  }
+
+  const supervisor = new TaskSupervisor({
+    isSupported: daemonSupportsTasks,
+    tasksRoot,
+    listTaskAgents: listSweepAgents,
+    async overview(root, agents) {
+      const runtime = buildTaskRuntime(
+        agents.filter((agent) => agent.labels[CREW_LABELS.role] === CREW_LABELS.taskRole),
+        agents.filter((agent) => agent.labels[CREW_LABELS.role] === CREW_LABELS.taskCrewRole),
+      );
+      try {
+        await addOfflineMachines(runtime, root, sweepRemote);
+      } catch (error) {
+        console.warn("[firstmate] could not check workers on other machines:", error);
+      }
+      return loadTasksOverview(root, await stall.apply(runtime), true);
+    },
+    stall,
+    notifier: new TaskNotifier({
+      stateFile: join(pluginDir(), "task-notifications.json"),
+      send: server.notifications === undefined ? undefined : (input) => server.notifications.send(input),
+    }),
+  });
+
+  async function prWatchWarning(): Promise<string | null> {
+    if (!(await daemonSupportsTasks())) return null;
+    if (!(await isRealDirectory(await tasksRoot()))) return null;
+    return prWatchTaskWarning(resolveHome(await readConfig()));
+  }
 
   const launchHooks = {
     collectRuntime,
@@ -1064,6 +1143,7 @@ export function registerTasks(
 
   const remember = (paseo: PaseoApi) => {
     requests.remember(paseo);
+    supervisor.remember(paseo);
   };
 
   const offOpen = registerTaskOpenHook(server, readConfig, (agentId, labels) => {
@@ -1083,8 +1163,19 @@ export function registerTasks(
   const offRequestsTurnAfter = server.addHook("agent.turn.after", async (_event, { paseo }) => {
     remember(paseo);
     requests.flushAfterTurn();
+    supervisor.sweepSoon([1000, 5000]);
   });
+  // A permission asked for or answered changes what a task shows in the middle of a turn.
+  const sweepOnPermission = (paseo: PaseoApi) => {
+    remember(paseo);
+    supervisor.sweepSoon([1000]);
+  };
+  const offPermissions = [
+    server.addHook("agent.permission.before", async (_event, { paseo }) => sweepOnPermission(paseo)),
+    server.addHook("agent.permission.after", async (_event, { paseo }) => sweepOnPermission(paseo)),
+  ];
   const stopRequests = requests.start();
+  supervisor.start();
 
   /** Suggestions and recurring watches; a failure to read either leaves the tasks on screen. */
   async function overviewExtras(): Promise<OverviewExtras> {
@@ -1110,7 +1201,27 @@ export function registerTasks(
     const root = await tasksRoot();
     if (!supported) return loadTasksOverview(root, {}, false);
     const runtime = (await rootExists(root)) ? await collectRuntime(paseo) : {};
-    return loadTasksOverview(root, runtime, true, await overviewExtras());
+    const overview = await loadTasksOverview(root, runtime, true, await overviewExtras());
+    if (!overview.initialized) return overview;
+    return { ...overview, prWatchWarning: await prWatchWarning() };
+  });
+
+  server.handle(nudgeTaskRpc, async ({ id }, { paseo }) => {
+    remember(paseo);
+    const root = await tasksRoot();
+    const show = async () => {
+      const runtime = await collectRuntime(paseo);
+      const shown = await runFmTasks(root, ["task", "show", id, "--runtime", "-"], { stdin: JSON.stringify(runtime) });
+      return markStalled(TaskListItemSchema.parse(shown.task), runtime);
+    };
+    const task = await show();
+    if (task.lifecycle !== "open") throw new Error(`Cannot nudge a task that is ${task.lifecycle}.`);
+    const agent = task.agentId === null ? null : await fetchLiveAgent(paseo, task.agentId);
+    if (agent === null) throw new Error("This task's agent is not running or has been archived.");
+    if (isMidTurn(agent) || task.state === "working") throw new Error("This task is already running.");
+    await stall.nudge(paseo, root, task.id, agent.id);
+    supervisor.sweepSoon([1000, 5000]);
+    return { task: await show() };
   });
 
   server.handle(initTasksRpc, async (_input, { paseo }) => {
@@ -1236,15 +1347,18 @@ export function registerTasks(
 
   server.handle(sendTaskPromptRpc, async ({ id, prompt }, { paseo }) => {
     remember(paseo);
-    return {
-      task: await sendTaskAgentPrompt(paseo, await tasksRoot(), id, prompt, launchHooks),
-    };
+    const task = await sendTaskAgentPrompt(paseo, await tasksRoot(), id, prompt, launchHooks);
+    await stall.reset(id);
+    return { task };
   });
 
   return {
     drainQueue,
     remember,
+    prWatchWarning,
     stop() {
+      supervisor.stop();
+      for (const off of offPermissions) off();
       stopRequests();
       offRequestsTurnBefore();
       offRequestsTurnAfter();

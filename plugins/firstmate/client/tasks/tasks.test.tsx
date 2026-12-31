@@ -650,6 +650,55 @@ describe("TasksScreen", () => {
     expect(text).toContain("Tap timer is on outlet 2.");
   });
 
+  it("offers Nudge on a stalled task only, and says why task pull requests are not watched", async () => {
+    const stalled = task("t-stall", "garden", "Order the drip line", { state: "waiting", detail: "stalled", stalled: true });
+    mockState.overview = {
+      ...sampleOverview,
+      tasks: [stalled],
+      prWatchWarning: "watches/pr-watch is your own edited copy, so task pull requests are not watched.",
+    };
+    mockState.detail = {
+      task: stalled,
+      brief: "Order it.",
+      steps: [],
+      updates: [],
+      files: [],
+      workers: [],
+      agentArchived: false,
+    };
+    mockState.calls = [];
+    mockState.rpc = () => ({});
+    const render = () => {
+      let tree!: ReturnType<typeof create>;
+      act(() => {
+        tree = create(
+          createElement(TasksScreen, {
+            theme: THEME,
+            layout: { compact: false, platform: "web" },
+            params: { id: "t-stall" },
+            openScreen() {},
+          } as never),
+        );
+      });
+      return tree;
+    };
+    const nudgeButtons = (tree: ReturnType<typeof create>) =>
+      tree.root.findAll((node) => node.type === ("Pressable" as never) && node.props.accessibilityLabel === "Nudge");
+
+    const tree = render();
+    const text = collectText(tree.toJSON());
+    expect(text).toContain("Waiting · stalled");
+    expect(text).toContain("Stalled");
+    expect(text).toContain("task pull requests are not watched");
+    act(() => {
+      nudgeButtons(tree)[0]!.props.onPress();
+    });
+    expect(mockState.calls).toContainEqual(["firstmate.tasks.nudge", { id: "t-stall" }]);
+
+    mockState.detail = { ...mockState.detail, task: { ...stalled, detail: "Busy.", stalled: false } };
+    expect(nudgeButtons(render())).toEqual([]);
+  });
+
   describe("lifecycle controls", () => {
     function renderTaskPage(current: TaskListItem, detail: Partial<TaskDetail> = {}, compact = false) {
       mockState.overview = { ...sampleOverview, tasks: [current] };

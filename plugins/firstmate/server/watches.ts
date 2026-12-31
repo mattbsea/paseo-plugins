@@ -12,6 +12,11 @@
  * the queue waits, at most `MAX_QUEUED` long, the oldest dropped first and the drop counted in the
  * next message, as a `<firstmate-watch-dropped count="N"/>` ahead of its blocks.
  *
+ * **Parts for tasks.** `pr-watch` prints a task's changes under a line `@task <id>`
+ * (`splitTaskSections`). Each such part has its own queue and goes to that task's agent, under the
+ * same rules: it waits while the agent is mid-turn, and goes to the first mate when the task has no
+ * agent. No other watch's output is split.
+ *
  * Guardrails: a run has `WATCH_TIMEOUT_MS`; its output is clipped to `MAX_OUTPUT_CHARS`, with a
  * marker; a watch still running when it is due again is not started twice; and a watch that fails —
  * a non-zero exit, a timeout, a script that will not start — is reported once, with the end of its
@@ -40,7 +45,15 @@ import type { WatchResult, WatchSummary } from "../shared/fleet";
 import type { ScheduledTask } from "../shared/tasks";
 import { serialized } from "./serialize";
 import { TEMPLATES, message } from "./templates";
-import { BUILT_IN_WATCHES, builtInStates, listWatches, seedWatches, type WatchFile } from "./watch-files";
+import {
+  BUILT_IN_WATCHES,
+  PR_WATCH_NAME,
+  builtInStates,
+  listWatches,
+  prWatchReadsTasks,
+  seedWatches,
+  type WatchFile,
+} from "./watch-files";
 import { runWatchScript, type RunResult } from "./watch-run";
 import { isDue, nextRun } from "./watch-schedule";
 
@@ -56,6 +69,8 @@ export const MAX_QUEUED = 20;
  * cut in the middle — and are counted in the dropped tag; the newest block always goes.
  */
 export const MAX_MESSAGE_CHARS = 32000;
+/** `pr-watch`'s stdout is one part per task, each clipped on its own, so more of it is taken in. */
+const MAX_SPLIT_OUTPUT_BYTES = 1024 * 1024;
 const MINUTE_MS = 60 * 1000;
 /**
  * After the first mate's turn ends, when to try the queue: its snapshot can still say running for a
@@ -85,15 +100,26 @@ export interface QueuedNote {
   reason?: string;
 }
 
+/** One part waiting to be told to a task's agent. */
+export interface QueuedTaskNote extends QueuedNote {
+  taskId: string;
+}
+
 interface RunnerState {
   watches: Record<string, WatchRecord>;
   queue: QueuedNote[];
   /** Outputs dropped from a full queue since the last delivery. */
   dropped: number;
+  taskQueue: QueuedTaskNote[];
+  /** The same count for each task's queue. */
+  taskDropped: Record<string, number>;
 }
 
 /** Whether the note reached the first mate, or has to wait for it — busy, or not there. */
 export type DeliveryOutcome = "sent" | "wait";
+
+/** The same for a task's part; `no-agent` hands it to the first mate. */
+export type TaskDeliveryOutcome = DeliveryOutcome | "no-agent";
 
 export interface WatchRunnerOptions {
   /** The first mate's home, or null while no launch has prepared one. */
@@ -102,12 +128,14 @@ export interface WatchRunnerOptions {
   disabled: () => Promise<readonly string[]>;
   /** Sends the note, or says to wait: while the first mate is mid-turn, or while there is none. */
   deliver: (text: string) => Promise<DeliveryOutcome>;
+  /** The tasks folder, or null while there is none; scripts get it as `FIRSTMATE_TASKS`. */
+  tasksRoot?: () => Promise<string | null>;
+  /** Sends a task's part to its agent. Without it nothing is split. */
+  deliverTask?: (taskId: string, text: string) => Promise<TaskDeliveryOutcome>;
   /** The runner's own file, `watches.json`. */
   stateFile: string;
   /** Where each script's `FIRSTMATE_WATCH_STATE` directory goes. */
   scriptStateRoot: string;
-  /** The tasks folder, or null when this Paseo has no Tasks or the setting cannot be used. */
-  tasksRoot?: () => Promise<string | null>;
   now?: () => Date;
   run?: typeof runWatchScript;
   timeoutMs?: number;
@@ -150,6 +178,33 @@ export function clip(text: string, max: number, cutAlready = false): string {
 function tail(text: string, max: number): string {
   const trimmed = text.trim();
   return trimmed.length <= max ? trimmed : `…${trimmed.slice(trimmed.length - max)}`;
+}
+
+const TASK_MARKER = /^@task ([a-z0-9]+(?:-[a-z0-9]+)*-[a-z0-9]{4})$/;
+
+/**
+ * Output split at its `@task <id>` lines: what comes before the first one is the first mate's, and
+ * what follows each is that task's. Only a whole line at column 0 counts, and only `\n` ends a line.
+ */
+export function splitTaskSections(output: string): { main: string; tasks: Map<string, string> } {
+  const main: string[] = [];
+  const parts = new Map<string, string[]>();
+  let current = main;
+  for (const line of output.split("\n")) {
+    const id = TASK_MARKER.exec(line.replace(/\r$/, ""))?.[1];
+    if (id === undefined) {
+      current.push(line);
+      continue;
+    }
+    current = parts.get(id) ?? [];
+    parts.set(id, current);
+  }
+  const tasks = new Map<string, string>();
+  for (const [id, lines] of parts) {
+    const text = lines.join("\n").trim();
+    if (text !== "") tasks.set(id, text);
+  }
+  return { main: main.join("\n").trim(), tasks };
 }
 
 /**
@@ -282,10 +337,15 @@ export class WatchRunner {
     try {
       const stateDirectory = join(this.options.scriptStateRoot, watch.name);
       await mkdir(stateDirectory, { recursive: true });
+      const tasksRoot = (await this.options.tasksRoot?.()) ?? null;
+      const split =
+        watch.name === PR_WATCH_NAME &&
+        tasksRoot !== null &&
+        this.options.deliverTask !== undefined &&
+        (await prWatchReadsTasks(home));
       // Set by the plugin alone: a value inherited from the daemon's own environment is taken out.
       const { FIRSTMATE_TASKS: _tasks, FIRSTMATE_TASKS_REQUESTS: _requests, ...inherited } =
         this.options.env ?? process.env;
-      const tasksRoot = (await this.options.tasksRoot?.()) ?? null;
       const result = await this.run(watch.path, {
         cwd: home,
         env: {
@@ -300,18 +360,18 @@ export class WatchRunner {
         },
         timeoutMs: this.timeoutMs,
         // Bytes, a little over the characters sent, so the marker can say something was cut.
-        maxOutputBytes: MAX_OUTPUT_CHARS * 4,
+        maxOutputBytes: split ? MAX_SPLIT_OUTPUT_BYTES : MAX_OUTPUT_CHARS * 4,
         maxErrorBytes: MAX_ERROR_CHARS * 4,
         signal: this.aborter.signal,
       });
       if (this.aborter.signal.aborted) return;
-      await this.record(watch.name, stamp(at), result);
+      await this.record(watch.name, stamp(at), result, split);
     } finally {
       this.running.delete(watch.name);
     }
   }
 
-  private async record(name: string, ran: string, result: RunResult): Promise<void> {
+  private async record(name: string, ran: string, result: RunResult, split: boolean): Promise<void> {
     const state = await this.load();
     const previous = state.watches[name] ?? BLANK;
     const reason = failureReason(result, this.timeoutMs);
@@ -331,7 +391,8 @@ export class WatchRunner {
         state.watches[name] = { ...previous, lastRunAt: ran, lastResult: "silent", lastError: null, failing: false };
       } else {
         const text = clip(output, MAX_OUTPUT_CHARS, result.truncated);
-        this.enqueue(state, { name, ran, kind: "output", text });
+        if (split) this.enqueueSplit(state, name, ran, output, result.truncated);
+        else this.enqueue(state, { name, ran, kind: "output", text });
         state.watches[name] = {
           lastRunAt: ran,
           lastResult: "queued",
@@ -343,6 +404,30 @@ export class WatchRunner {
       }
     }
     await this.persist();
+  }
+
+  private enqueueSplit(state: RunnerState, name: string, ran: string, output: string, truncated: boolean): void {
+    const { main, tasks } = splitTaskSections(output);
+    const last = [...tasks.keys()].at(-1);
+    // A cut from the script's output falls in its last part.
+    if (main !== "") {
+      this.enqueue(state, { name, ran, kind: "output", text: clip(main, MAX_OUTPUT_CHARS, truncated && last === undefined) });
+    }
+    for (const [taskId, part] of tasks) {
+      const text = clip(part, MAX_OUTPUT_CHARS, truncated && taskId === last);
+      this.enqueueTask(state, { taskId, name, ran, kind: "output", text });
+    }
+  }
+
+  private enqueueTask(state: RunnerState, note: QueuedTaskNote): void {
+    state.taskQueue.push(note);
+    let waiting = state.taskQueue.filter((queued) => queued.taskId === note.taskId);
+    while (waiting.length > MAX_QUEUED) {
+      const oldest = waiting[0]!;
+      state.taskQueue.splice(state.taskQueue.indexOf(oldest), 1);
+      state.taskDropped[note.taskId] = (state.taskDropped[note.taskId] ?? 0) + 1;
+      waiting = waiting.slice(1);
+    }
   }
 
   private enqueue(state: RunnerState, note: QueuedNote): void {
@@ -363,8 +448,13 @@ export class WatchRunner {
     return run;
   }
 
+  /** Whether any task's part is still waiting for its agent. */
+  async hasTaskNotes(): Promise<boolean> {
+    return (await this.load()).taskQueue.length > 0;
+  }
+
   /**
-   * The first mate has just ended a turn: try the queue a few times over the next seconds rather than
+   * The first mate, or an agent with a part waiting, has just ended a turn: try the queue a few times over the next seconds rather than
    * once now. Every try asks whether it is mid-turn — a newer turn may already have started, and a
    * message sent into it could replace it where the provider cannot steer.
    */
@@ -383,6 +473,44 @@ export class WatchRunner {
 
   private async flushOnce(): Promise<void> {
     if (this.aborter.signal.aborted) return;
+    // Tasks first: a part with no agent joins the first mate's queue and goes in this same flush.
+    await this.flushTasks();
+    await this.flushMate();
+  }
+
+  private async flushTasks(): Promise<void> {
+    const deliverTask = this.options.deliverTask;
+    if (deliverTask === undefined) return;
+    const state = await this.load();
+    for (const taskId of new Set(state.taskQueue.map((note) => note.taskId))) {
+      if (this.aborter.signal.aborted) return;
+      const batch = state.taskQueue.filter((note) => note.taskId === taskId);
+      const dropped = state.taskDropped[taskId] ?? 0;
+      const note = await fitWatchNote(batch, dropped);
+      let outcome: TaskDeliveryOutcome;
+      try {
+        outcome = await deliverTask(taskId, note.text);
+      } catch (error) {
+        console.error(`[firstmate] could not send the watches' output to task ${taskId}:`, error);
+        continue;
+      }
+      if (outcome === "wait") continue;
+      state.taskQueue = state.taskQueue.filter((queued) => !batch.includes(queued as QueuedTaskNote));
+      delete state.taskDropped[taskId];
+      if (outcome === "no-agent") {
+        state.dropped += dropped;
+        for (const { taskId: id, ...queued } of batch) {
+          this.enqueue(state, { ...queued, text: `@task ${id}\n${queued.text}` });
+        }
+      } else {
+        this.settle(state, note.cut, "dropped");
+        this.settle(state, note.sent, "delivered");
+      }
+      await this.persist();
+    }
+  }
+
+  private async flushMate(): Promise<void> {
     const state = await this.load();
     if (state.queue.length === 0 && state.dropped === 0) return;
     const batch = [...state.queue];
@@ -399,15 +527,19 @@ export class WatchRunner {
     // What was cut to fit is gone too: counted in this message's tag, not tried again.
     state.queue = state.queue.filter((queued) => !batch.includes(queued));
     state.dropped -= dropped;
-    const settle = (queued: QueuedNote, result: WatchResult) => {
-      const record = state.watches[queued.name];
-      if (queued.kind === "output" && record?.lastResult === "queued" && record.lastOutputAt === queued.ran) {
-        state.watches[queued.name] = { ...record, lastResult: result };
-      }
-    };
-    note.cut.forEach((queued) => settle(queued, "dropped"));
-    note.sent.forEach((queued) => settle(queued, "delivered"));
+    this.settle(state, note.cut, "dropped");
+    this.settle(state, note.sent, "delivered");
     await this.persist();
+  }
+
+  /** Records what became of a watch's last output, once none of that run is still waiting anywhere. */
+  private settle(state: RunnerState, notes: readonly QueuedNote[], result: WatchResult): void {
+    for (const note of notes) {
+      const record = state.watches[note.name];
+      if (note.kind !== "output" || record?.lastResult !== "queued" || record.lastOutputAt !== note.ran) continue;
+      const waiting = [...state.queue, ...state.taskQueue].some((other) => other.name === note.name && other.ran === note.ran);
+      if (!waiting) state.watches[note.name] = { ...record, lastResult: result };
+    }
   }
 
   /** Every watch in the home as the board draws it. */
@@ -430,7 +562,7 @@ export class WatchRunner {
         invalid: watch.invalid,
         running: this.running.has(watch.name),
         lastRunAt: record.lastRunAt,
-        lastResult: watch.invalid === null ? shownResult(record, state.queue, watch.name) : "invalid",
+        lastResult: watch.invalid === null ? shownResult(record, [...state.queue, ...state.taskQueue], watch.name) : "invalid",
         lastOutput: record.lastOutput,
         lastOutputAt: record.lastOutputAt,
         lastError: record.lastError,
@@ -527,9 +659,15 @@ export async function readState(path: string): Promise<RunnerState> {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
       console.error(`[firstmate] ${path} could not be read, starting afresh: ${describe(error)}`);
     }
-    return { watches: {}, queue: [], dropped: 0 };
+    return { watches: {}, queue: [], dropped: 0, taskQueue: [], taskDropped: {} };
   }
-  const object = (raw ?? {}) as { watches?: unknown; queue?: unknown; dropped?: unknown };
+  const object = (raw ?? {}) as {
+    watches?: unknown;
+    queue?: unknown;
+    dropped?: unknown;
+    taskQueue?: unknown;
+    taskDropped?: unknown;
+  };
   const watches: Record<string, WatchRecord> = {};
   if (typeof object.watches === "object" && object.watches !== null) {
     for (const [name, value] of Object.entries(object.watches as Record<string, Record<string, unknown>>)) {
@@ -544,17 +682,31 @@ export async function readState(path: string): Promise<RunnerState> {
       };
     }
   }
-  const queue: QueuedNote[] = Array.isArray(object.queue)
-    ? (object.queue as Array<Record<string, unknown>>).flatMap((entry) => {
-        const name = asString(entry.name);
-        const ran = asString(entry.ran);
-        const text = asString(entry.text);
-        const kind = entry.kind === "failed" ? "failed" : entry.kind === "output" ? "output" : null;
-        if (name === null || ran === null || text === null || kind === null) return [];
-        const reason = asString(entry.reason);
-        return [{ name, ran, kind, text, ...(reason === null ? {} : { reason }) }];
-      })
-    : [];
+  const queue = readQueue(object.queue).map(({ note }) => note);
+  const taskQueue: QueuedTaskNote[] = readQueue(object.taskQueue).flatMap(({ note, entry }) => {
+    const taskId = asString(entry.taskId);
+    return taskId === null ? [] : [{ ...note, taskId }];
+  });
   const dropped = typeof object.dropped === "number" && object.dropped > 0 ? Math.floor(object.dropped) : 0;
-  return { watches, queue, dropped };
+  const taskDropped: Record<string, number> = {};
+  if (typeof object.taskDropped === "object" && object.taskDropped !== null) {
+    for (const [taskId, count] of Object.entries(object.taskDropped)) {
+      if (typeof count === "number" && count > 0) taskDropped[taskId] = Math.floor(count);
+    }
+  }
+  return { watches, queue, dropped, taskQueue, taskDropped };
+}
+
+/** The saved entries of a queue that are whole notes, each with what was read for it. */
+function readQueue(value: unknown): Array<{ note: QueuedNote; entry: Record<string, unknown> }> {
+  if (!Array.isArray(value)) return [];
+  return (value as Array<Record<string, unknown> | null>).flatMap((entry) => {
+    const name = asString(entry?.name);
+    const ran = asString(entry?.ran);
+    const text = asString(entry?.text);
+    const kind = entry?.kind === "failed" ? "failed" : entry?.kind === "output" ? "output" : null;
+    if (entry === null || name === null || ran === null || text === null || kind === null) return [];
+    const reason = asString(entry.reason);
+    return [{ note: { name, ran, kind, text, ...(reason === null ? {} : { reason }) }, entry }];
+  });
 }

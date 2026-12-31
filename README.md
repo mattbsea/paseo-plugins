@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | [3d-viewer](plugins/3d-viewer) | `viewer-3d` | Opens STL, STEP, 3MF, OBJ, PLY, glTF, IGES and BREP models in a workspace tab, with bounding-box dimensions in mm |
 | [cheapskate](plugins/cheapskate) | `cheapskate` | One selectable Paseo model backed by an ordered fallback chain (fork of Asherlc/paseo-plugins @ 27f84d1) |
+| [chief-of-staff](plugins/chief-of-staff) | `chief-of-staff` | One chief of staff agent with guided setup interview, delegation rules, and a Decision Inbox beside your chat (port of ray-amjad/chief-of-staff @ 02b2501) |
 | [cross-daemon](plugins/cross-daemon) | `cross-daemon` | Lets agents on different Paseo daemons list, message, start and archive each other (copied from maxwell-01's plugin) |
 | [firstmate](plugins/firstmate) | `firstmate` | One first-mate agent that runs a crew in their own worktrees, with a live board (fork of gpambrozio/paseo-plugins @ edf41b2) |
 

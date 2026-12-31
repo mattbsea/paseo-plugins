@@ -253,7 +253,7 @@ an **Add a task…** bar at the bottom (channel chip, **Later** toggle, opens th
 and a task page with clickable question answer buttons, a **Workers** card (live/archived `task-crew`
 workers merged with `workers/<name>/`, status labels, closing reports, project chips, read-only
 `report.md` / `brief.md` previews, and **Open in Paseo** highlighted on pending permissions),
-**Start**, **Try again**, **Delete** (for failed starts), **Change model**, **Open in Paseo**, steps
+**Start**, **Try again**, the lifecycle buttons below, steps
 and updates from `activity.jsonl`, sibling tasks, read-only previews of files under `files/`, and an
 embedded live chat for open/paused/starting tasks (omitted on done, cancelled, and archived tasks).
 Finished `task-crew` workers have their "Ready to review" flag cleared automatically once their parent
@@ -282,9 +282,28 @@ the plugin uses `data/projects.md` and clones under `repos/`, copies untracked f
 exposes `firstmate.repos.*` calls through `bin/fm-tasks` (including local-only landing under
 `repos/.locks/<name>` with a backup bundle at `backups/<name>.bundle`).
 
-Pause/Resume/Done/Cancel/Reopen controls, PR watches, moving tasks, and repo management screens are not
-built yet; the existing FirstMate board and first mate behave as before. Polling
-never creates the tasks directory until you turn Tasks on, add a channel, or add a task.
+### Pausing and closing a task
+
+Only you close a task. The task page's header has the buttons that fit the task, and **⋯** holds the
+rest (**Change model**, **Open in Paseo**, and the ones that ask you to confirm).
+
+| Button | What it does |
+| --- | --- |
+| **Pause** | Interrupts the running workers and the task agent, tells the agent to remove its heartbeat and write its summary, and frees its place under **Tasks working at once**. |
+| **Resume** | Tells the agent to carry on, or starts a new one if it is gone. Queued while the limit is reached. |
+| **Done** | Refused while anything is uncommitted or unlanded, or a worker is still working, with every such worktree and branch listed and nothing touched. Otherwise the agent gets a moment to write its last summary, the workers, their worktrees and the agent are archived, and the desk is removed. |
+| **Reopen** | On a done or cancelled task: a new desk and a new agent, briefed from the request, the last summary and the branches that are still there. |
+| **⋯ → Restart agent** | For a stuck or lost agent: archives it and starts a new one in the same desk. Workers and worktrees stay. |
+| **⋯ → Cancel task** | Closes it anyway. Clean worktrees are removed and their branches kept; a worktree with uncommitted work is kept and listed. |
+| **⋯ → Delete task** | On a done, cancelled or never-started task: moves its folder to `tasks/.trash/`. Refused while a worker or worktree remains. |
+
+Nothing is ever forced: no worktree with uncommitted work is removed, and no branch is deleted. A
+branch counts as landed when its commits are in the repository's default branch (on `origin`, where it
+has one, fetched when Done finds something unlanded).
+
+PR watches, moving tasks, and repo management screens are not built yet; the existing FirstMate board
+and first mate behave as before. Polling never creates the tasks directory until you turn Tasks on,
+add a channel, or add a task.
 
 The plugin reads and writes channel, task, and repository records through **`bin/fm-tasks`**:
 

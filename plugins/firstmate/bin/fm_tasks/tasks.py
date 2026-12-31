@@ -189,8 +189,17 @@ def pause(store, identifier):
     return _transition(store, identifier, ("open",), "pause", _set(lifecycle="paused"))
 
 
-def resume(store, identifier):
-    return _transition(store, identifier, ("paused",), "resume", _set(lifecycle="open"))
+def resume(store, identifier, limit=None, runtime=None, relaunch=False):
+    """Back to open; to starting when a new agent is needed; to the queue when the limit is reached."""
+
+    def change(_folder, task):
+        if _full(store, limit, runtime, excluding=identifier):
+            lifecycle = "queued"
+        else:
+            lifecycle = "starting" if relaunch else "open"
+        task.update(lifecycle=lifecycle, error=None)
+
+    return _transition(store, identifier, ("paused",), "resume", change)
 
 
 def _require_idle(identifier, task, agents_idle, runtime):
@@ -203,12 +212,12 @@ def _require_idle(identifier, task, agents_idle, runtime):
         )
 
 
-def done(store, home, identifier, agents_idle=False, runtime=None):
+def done(store, home, identifier, agents_idle=False, runtime=None, extra_paths=()):
     """Refused while anything is uncommitted or unlanded. Removes nothing: see `removable`."""
 
     def change(folder, task):
         _require_idle(identifier, task, agents_idle, runtime)
-        work = safety.task_work(home, identifier, records.summary_repos(folder))
+        work = safety.task_work(home, identifier, records.summary_repos(folder), extra_paths)
         blocking = safety.blocking(work)
         if blocking:
             raise Refused(
@@ -222,12 +231,12 @@ def done(store, home, identifier, agents_idle=False, runtime=None):
     return _transition(store, identifier, ("open", "paused"), "done", change)
 
 
-def cancel(store, home, identifier, agents_idle=False, runtime=None):
+def cancel(store, home, identifier, agents_idle=False, runtime=None, extra_paths=()):
     """Always allowed once quiet. Clean worktrees may be removed; the rest are kept and listed."""
 
     def change(folder, task):
         _require_idle(identifier, task, agents_idle, runtime)
-        work = safety.task_work(home, identifier, records.summary_repos(folder))
+        work = safety.task_work(home, identifier, records.summary_repos(folder), extra_paths)
         task.update(lifecycle="cancelled", closedAt=now(), error=None)
         return {
             "removable": [w["path"] for w in work["worktrees"] if not w["unfinished"]],
@@ -254,7 +263,7 @@ def reopen(store, identifier, limit=None, runtime=None):
     return _transition(store, identifier, records.CLOSED, "reopen", change)
 
 
-def delete(store, home, identifier):
+def delete(store, home, identifier, extra_paths=()):
     """To the trash, once closed (or when it never started). None of its worktrees may remain."""
     with store.lock():
         store.refuse_if_moving(identifier)
@@ -262,7 +271,7 @@ def delete(store, home, identifier):
         never_started = task["lifecycle"] == "starting" and task["error"]
         if task["lifecycle"] not in records.CLOSED and not never_started:
             raise Refused(f"cannot delete a task that is {task['lifecycle']}; finish or cancel it first")
-        work = safety.task_work(home, identifier, records.summary_repos(folder))
+        work = safety.task_work(home, identifier, records.summary_repos(folder), extra_paths)
         if work["worktrees"]:
             raise Refused("remove the task's worktrees first", worktrees=work["worktrees"])
         destination = store.trash_destination(identifier)
@@ -270,9 +279,9 @@ def delete(store, home, identifier):
     return {"id": identifier, "trashed": destination}
 
 
-def work(store, home, identifier):
+def work(store, home, identifier, extra_paths=()):
     folder, _ = store.load_task(identifier)
-    found = safety.task_work(home, identifier, records.summary_repos(folder))
+    found = safety.task_work(home, identifier, records.summary_repos(folder), extra_paths)
     return {"id": identifier, "blocking": safety.blocking(found), **found}
 
 

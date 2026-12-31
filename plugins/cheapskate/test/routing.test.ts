@@ -78,6 +78,11 @@ test("recovery uses explicit provider timing and otherwise keeps the active back
   assert.equal(providerResetAt({ message: "Quota exceeded. Reset at 2026-11-18T05:02:00Z" }, now), now + 120000);
   assert.equal(providerResetAt({ message: "You hit your limit. Resets 3pm" }, now), undefined);
   assert.equal(providerResetAt({ message: "Quota exceeded. Retry-After: 0" }, now), undefined);
+  assert.equal(providerResetAt({ message: "Resets in 3h2m9s" }, now), now + ((3 * 3600 + 2 * 60 + 9) * 1000));
+  assert.equal(providerResetAt({ message: "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h58m41s." }, now), now + ((2 * 3600 + 58 * 60 + 41) * 1000));
+  assert.equal(providerResetAt({ message: "Resets in 3h" }, now), now + 3 * 3600 * 1000);
+  assert.equal(providerResetAt({ message: "Resets in 2m9s" }, now), now + (2 * 60 + 9) * 1000);
+  assert.equal(providerResetAt({ message: "Resets in 9s" }, now), now + 9000);
   const chain = ["a", "b", "c"];
   const limits = { a: { resetAt: now + 1000, label: "A" }, b: { resetAt: now - 1000, label: "B" } };
   assert.equal(startingBackend(chain, "c", limits, false, false, now), "c");

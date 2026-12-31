@@ -1652,7 +1652,11 @@ test("changing backend or chain still archives the worker", { timeout: 5000 }, a
 type SteerBackendEvent = { event:
   | { type: "turn_started" | "turn_completed" | "turn_canceled"; turnId: string }
   | { type: "turn_failed"; turnId: string; error: string; code?: string; diagnostic?: string }
-  | { type: "subscription_restored" } };
+  | { type: "subscription_restored" }
+  | { type: "timeline"; turnId: string; item:
+      | { type: "assistant_message"; text: string; messageId: string }
+      | { type: "tool_call"; callId: string; name: string; status: "completed";
+          error: null; detail: { type: "plain_text"; text: string } } } };
 
 async function startSteerSession(t: TestContext, options: {
   chain: string;
@@ -1798,6 +1802,45 @@ async function startSteerSession(t: TestContext, options: {
     resetFinished: () => { finished = Promise.withResolvers(); },
   };
 }
+
+test("an Antigravity quota notice continues onto the next backend after tool calls", { timeout: 5000 }, async (t) => {
+  const notice = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h2m9s.";
+  const receipts: Receipt[] = [];
+  const s = await startSteerSession(t, {
+    chain: "antigravity/gpt\ngrok/backup",
+    mappings: [{ source: "antigravity/gpt", sourceMode: "build", destination: "grok/backup", destinationMode: "build" }],
+    timeline: { append: async (...args: unknown[]) => {
+      const data = (args[0] as { data?: Receipt } | undefined)?.data;
+      if (data) receipts.push(data);
+    } },
+  });
+  try {
+    await s.prompt("m1", "do the work");
+    const firstTurn = await s.waitStarted("antigravity/gpt");
+    s.emit("antigravity/gpt", { type: "timeline", turnId: firstTurn, item: {
+      type: "tool_call", callId: "call-1", name: "read", status: "completed",
+      error: null, detail: { type: "plain_text", text: "file" },
+    } });
+    s.emit("antigravity/gpt", { type: "timeline", turnId: firstTurn, item: {
+      type: "assistant_message", messageId: "notice", text: notice,
+    } });
+    s.emit("antigravity/gpt", { type: "turn_completed", turnId: firstTurn });
+    const secondTurn = await s.waitStarted("grok/backup");
+    s.emit("grok/backup", { type: "timeline", turnId: secondTurn, item: {
+      type: "assistant_message", messageId: "answer", text: "Fallback answer",
+    } });
+    s.emit("grok/backup", { type: "turn_completed", turnId: secondTurn });
+    const outcome = await s.finished();
+    assert.equal(outcome.state, "completed", outcome.state === "failed" ? outcome.error?.message : undefined);
+    const replies = s.events.flatMap((event) => event.type === "timeline.item" && event.item.type === "assistant_message" ? [event.item.text] : []);
+    assert.deepEqual(replies, ["Fallback answer"]);
+    assert.equal(s.sends.some((send) => send.text.includes("Individual quota reached")), false);
+    assert.deepEqual(s.created.map((entry) => entry.provider), ["antigravity/gpt", "grok/backup"]);
+    assert.deepEqual(receipts.at(-1)?.steps.map(({ result }) => result), ["limit", "answered"]);
+  } finally {
+    await s.connection.close();
+  }
+});
 
 test("an OpenCode steer reaches the running agent and completes once", { timeout: 5000 }, async (t) => {
   const s = await startSteerSession(t, { chain: "opencode/gpt" });

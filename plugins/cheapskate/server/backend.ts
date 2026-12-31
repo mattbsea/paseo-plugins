@@ -6,6 +6,7 @@ import {
   type ProviderEvent,
   type ProviderUsage,
 } from "@getpaseo/plugin/server/provider";
+import { isAntigravityQuotaNotice, isAntigravityQuotaPrefix } from "./routing.ts";
 import { isDeliveredMessage, type BackendItem, type BackendTimeline } from "./watcher.ts";
 
 export type PaseoApi = PluginHandlerContext["paseo"];
@@ -82,6 +83,7 @@ export async function runBackend({
   let disconnected = false;
   let textItem: { type: "assistant_message" | "reasoning"; key?: string; id: string; text: string } | undefined;
   let checkingCursorPlanNotice = isCursor;
+  let assistantHeld = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let meaningful = false;
   let stoppingForTimeout = false;
@@ -162,9 +164,14 @@ export async function runBackend({
     emit({ type: "timeline.item", sessionId, item: { type, id, text } });
   }
 
-  function flushCursorPlanNotice() {
-    if (!checkingCursorPlanNotice || textItem?.type !== "assistant_message") return;
+  function flushHeldAssistant() {
+    if (!textItem || textItem.type !== "assistant_message") return;
+    const trimmed = textItem.text.trim();
+    const heldForCursor = checkingCursorPlanNotice && cursorPlanNotice.startsWith(trimmed);
+    const heldForAntigravity = assistantHeld && isAntigravityQuotaPrefix(textItem.text);
+    if (!heldForCursor && !heldForAntigravity) return;
     checkingCursorPlanNotice = false;
+    assistantHeld = false;
     publishText(textItem);
   }
 
@@ -192,6 +199,7 @@ export async function runBackend({
       started = true;
       deferred = undefined;
       checkingCursorPlanNotice = isCursor;
+      assistantHeld = false;
       textItem = undefined;
       onSteer?.((steerMessage) => {
         if (!activeTurnId) return Promise.resolve(false);
@@ -220,13 +228,26 @@ export async function runBackend({
     switch (event.type) {
       case "turn_completed": {
         meaningfulActivity();
-        // Cursor sends this limit as assistant text followed by a normal completion.
-        if (checkingCursorPlanNotice && textItem?.type === "assistant_message" && textItem.text.trim() === cursorPlanNotice) {
-          checkingCursorPlanNotice = false;
-          resolveOutcome({ state: "failed", error: { message: cursorPlanNotice, code: "usage_limit_reached" } }, { defer: true });
-          break;
+        // Cursor and Antigravity send a quota notice as assistant text, then complete normally.
+        if (textItem?.type === "assistant_message") {
+          const trimmed = textItem.text.trim();
+          if (checkingCursorPlanNotice && trimmed === cursorPlanNotice) {
+            checkingCursorPlanNotice = false;
+            assistantHeld = false;
+            resolveOutcome({ state: "failed", error: { message: cursorPlanNotice, code: "usage_limit_reached" } }, { defer: true });
+            break;
+          }
+          if (isAntigravityQuotaNotice(trimmed)) {
+            assistantHeld = false;
+            resolveOutcome({
+              state: "failed",
+              error: { message: trimmed, code: "usage_limit_reached" },
+              toolActivity,
+            }, { defer: true });
+            break;
+          }
         }
-        flushCursorPlanNotice();
+        flushHeldAssistant();
         const usage = event.usage;
         if (!pendingSteers.size) emitUsage(usage);
         resolveOutcome({ state: "completed", usage }, { defer: true });
@@ -249,7 +270,7 @@ export async function runBackend({
         break;
       case "permission_requested": {
         meaningfulActivity();
-        flushCursorPlanNotice();
+        flushHeldAssistant();
         const { id, name, kind, title, description, actions } = event.request;
         pending.add(id);
         const permissionId = prefix + id;
@@ -287,18 +308,24 @@ export async function runBackend({
           if (item.type === "assistant_message" && item.text.startsWith("[System Error]")) break;
           const key = item.type === "assistant_message" ? item.messageId : undefined;
           if (textItem?.type !== item.type || textItem.key !== key) {
-            flushCursorPlanNotice();
+            flushHeldAssistant();
             textItem = { type: item.type, key, id: prefix + crypto.randomUUID(), text: "" };
+            assistantHeld = false;
           }
           textItem.text += item.text;
-          if (checkingCursorPlanNotice && item.type === "assistant_message") {
-            if (cursorPlanNotice.startsWith(textItem.text.trim())) break;
-            checkingCursorPlanNotice = false;
+          if (item.type === "assistant_message") {
+            const trimmed = textItem.text.trim();
+            if (checkingCursorPlanNotice && !cursorPlanNotice.startsWith(trimmed)) checkingCursorPlanNotice = false;
+            if ((checkingCursorPlanNotice && cursorPlanNotice.startsWith(trimmed)) || isAntigravityQuotaPrefix(textItem.text)) {
+              assistantHeld = true;
+              break;
+            }
           }
+          assistantHeld = false;
           publishText(textItem);
           break;
         }
-        flushCursorPlanNotice();
+        flushHeldAssistant();
         textItem = undefined;
         const id = prefix + (item.type === "tool_call" ? item.callId : item.type);
         forward({
@@ -347,7 +374,7 @@ export async function runBackend({
     signal.removeEventListener("abort", cancel);
     unsubscribe?.();
     onSteer?.(undefined);
-    flushCursorPlanNotice();
+    flushHeldAssistant();
     for (const id of pending) {
       emit({ type: "session.permission_resolved", sessionId, permissionId: prefix + id });
     }

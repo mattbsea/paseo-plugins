@@ -15,7 +15,15 @@ export { TASKS_SCREEN_ID } from "../../shared/tasks";
 
 export const GENERAL_CHANNEL_SLUG = "general";
 
-const CHANNEL_ORDER_STATES: readonly TaskShownState[] = ["working", "waiting", "paused", "queued"];
+/** Open tasks under a channel heading. Needs you and To review are also listed in the top sections. */
+const CHANNEL_ORDER_STATES: readonly TaskShownState[] = [
+  "needs-you",
+  "to-review",
+  "working",
+  "waiting",
+  "paused",
+  "queued",
+];
 const CLOSED_STATES = new Set<TaskShownState>(["done", "cancelled"]);
 
 export function previewChannelSlug(name: string): string {
@@ -121,7 +129,7 @@ export interface ChannelGroup {
   channel: Channel;
   /** Every non-closed task matching the filter in this channel, including ones hoisted to the top. */
   openCount: number;
-  /** Tasks shown in the channel section (Working, Waiting, Paused, Queued). */
+  /** Open tasks under the channel heading: Needs you, To review, then Working, Waiting, Paused, Queued. */
   visibleTasks: TaskListItem[];
   /** Closed tasks (Done, Cancelled), folded by default. */
   doneTasks: TaskListItem[];

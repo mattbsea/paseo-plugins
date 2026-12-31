@@ -9,6 +9,10 @@ read before you move.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A decision's options send once.** Pressing one of the buttons on a task page or a board card shuts all of them until what is asked changes, also after leaving and coming back; a failed send opens them again, and **Choose again** does so for a reply that never changes the question. A permission request is answered once however fast it is pressed.
+
 ### Added
 
 - **Channel names are clickable** in Tasks (Paseo 0.22+): the channel on the task page, a channel section's heading, and the channel label on a **Needs you** or **To review** row filter the list to that channel. From the task page this closes the task and returns to the list, on wide and compact layouts.

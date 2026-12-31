@@ -1576,3 +1576,94 @@ describe("TaskPage step spinner gating", () => {
     }
   });
 });
+
+describe("TaskPage decision options", () => {
+  function summaryOf(hold: string, labels: string[]) {
+    return {
+      state: "question" as const,
+      hold,
+      actions: labels.map((label) => ({ label, prompt: `Use ${label}` })),
+      waitingOn: null,
+      prs: [],
+      repos: [],
+      updated: null,
+      goal: "Water the beds.",
+      now: "Asking.",
+      decisions: "",
+      forOtherTasks: "",
+    };
+  }
+
+  function show(id: string, hold: string, labels: string[]) {
+    const asking = task(id, "garden", "Plan irrigation", {
+      agentId: "agent-1",
+      state: "needs-you",
+      summary: summaryOf(hold, labels),
+    });
+    mockState.detail = { task: asking, brief: null, steps: [], updates: [], files: [], workers: [] };
+    return createElement(TaskPage, {
+      theme: THEME,
+      compact: false,
+      pollSeconds: 5,
+      taskId: id,
+      channels: [channel("garden", "Garden")],
+      allTasks: [asking],
+      onBack() {},
+      onSelectChannel() {},
+      onSelectTask() {},
+    });
+  }
+
+  function render(element: ReturnType<typeof show>) {
+    let tree!: ReturnType<typeof create>;
+    act(() => {
+      tree = create(element);
+    });
+    return tree;
+  }
+
+  const prompts = () => mockState.calls.filter(([name]) => name === "firstmate.tasks.prompt");
+
+  it("sends one prompt however it is pressed, and stays shut until the decision changes", async () => {
+    let tree = render(show("t-once", "Drip or soaker?", ["Drip", "Soaker"]));
+    const drip = button(tree, "Drip")!.props.onPress;
+    const soaker = button(tree, "Soaker")!.props.onPress;
+    await act(async () => {
+      drip();
+      drip();
+      soaker();
+    });
+    expect(prompts()).toHaveLength(1);
+    expect(button(tree, "Drip")!.props.disabled).toBe(true);
+    expect(button(tree, "Soaker")!.props.disabled).toBe(true);
+    expect(collectText(tree.toJSON())).toContain("Waiting for the reply");
+
+    act(() => tree.unmount());
+    tree = render(show("t-once", "Drip or soaker?", ["Drip", "Soaker"]));
+    expect(button(tree, "Drip")!.props.disabled).toBe(true);
+
+    act(() => tree.update(show("t-once", "Morning or evening?", ["Morning", "Evening"])));
+    expect(button(tree, "Morning")!.props.disabled).toBe(false);
+    await act(async () => button(tree, "Morning")!.props.onPress());
+    expect(prompts()).toHaveLength(2);
+  });
+
+  it("opens the options again when the send fails", async () => {
+    mockState.rpc = (name) => {
+      if (name === "firstmate.tasks.prompt") throw new Error("offline");
+      return {};
+    };
+    const tree = render(show("t-fail", "Drip or soaker?", ["Drip", "Soaker"]));
+    await act(async () => button(tree, "Drip")!.props.onPress());
+    expect(button(tree, "Drip")!.props.disabled).toBe(false);
+    expect(button(tree, "Soaker")!.props.disabled).toBe(false);
+  });
+
+  it("offers to choose again when the agent leaves the question as it was", async () => {
+    const tree = render(show("t-again", "Drip or soaker?", ["Drip", "Soaker"]));
+    await act(async () => button(tree, "Drip")!.props.onPress());
+    act(() => button(tree, "Choose again")!.props.onPress());
+    await act(async () => button(tree, "Soaker")!.props.onPress());
+    expect(prompts()).toHaveLength(2);
+  });
+});

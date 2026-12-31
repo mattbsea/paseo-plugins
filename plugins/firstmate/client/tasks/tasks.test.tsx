@@ -647,6 +647,98 @@ describe("TasksScreen", () => {
     expect(text).not.toContain("Channel notes");
   });
 
+  describe("clicking a channel name", () => {
+    const twoChannels: TasksOverview = {
+      ...sampleOverview,
+      tasks: [
+        ...sampleOverview.tasks,
+        task("t-r", "general", "Read the meter", { state: "to-review" }),
+        task("t-w", "general", "Sweep the shed", { state: "working" }),
+      ],
+    };
+
+    function renderScreen(compact: boolean, params: Record<string, string>) {
+      const opened: unknown[] = [];
+      let tree!: ReturnType<typeof create>;
+      act(() => {
+        tree = create(
+          createElement(TasksScreen, {
+            theme: THEME,
+            layout: { compact, platform: compact ? "ios" : "web" },
+            params,
+            openScreen(target: unknown) {
+              opened.push(target);
+            },
+          } as never),
+        );
+      });
+      return { tree, opened };
+    }
+
+    it.each([
+      { layout: "wide", compact: false, agentId: null },
+      { layout: "wide with chat", compact: false, agentId: "agent-live" },
+      { layout: "compact", compact: true, agentId: null },
+      { layout: "compact with chat", compact: true, agentId: "agent-live" },
+    ])("on the task page returns to the list filtered to it ($layout)", ({ compact, agentId }) => {
+      const open = { ...twoChannels.tasks[0]!, agentId };
+      mockState.overview = { ...twoChannels, tasks: [open, ...twoChannels.tasks.slice(1)] };
+      mockState.detail = { task: open, brief: "", steps: [], updates: [], files: [], workers: [], agentArchived: false };
+      const { tree, opened } = renderScreen(compact, { id: "t-q" });
+
+      // In the split view the list pane has its own targets; the task page's is rendered after them.
+      const header = tree.root.findByType(TaskPage);
+      act(() => {
+        header
+          .findAllByType("Pressable" as never)
+          .find((node) => node.props.accessibilityLabel === "Show tasks in Garden")!
+          .props.onPress();
+      });
+
+      expect(opened).toEqual([{ screenId: "tasks" }]);
+      expect(button(tree, "Task actions")).toBeUndefined();
+      expect(button(tree, "Filter channels, currently Garden")).toBeDefined();
+      expect(collectText(tree.toJSON())).not.toContain("Read the meter");
+    });
+
+    it.each([
+      { from: "a section heading", name: "General", index: 0 },
+      { from: "a To review row", name: "General", index: 1 },
+      { from: "a Needs you row", name: "Garden", index: 0 },
+    ])("on $from filters the list without opening a task", ({ name, index }) => {
+      mockState.overview = twoChannels;
+      const { tree, opened } = renderScreen(false, {});
+      const targets = tree.root
+        .findAllByType("Pressable" as never)
+        .filter((node) => node.props.accessibilityLabel === `Show tasks in ${name}`);
+      // Rows come before the sections, so Garden's first is its row and General's last is its heading.
+      const target = name === "General" && index === 0 ? targets.at(-1)! : targets[0]!;
+
+      act(() => {
+        target.props.onPress();
+      });
+
+      expect(opened).toEqual([]);
+      expect(button(tree, `Filter channels, currently ${name}`)).toBeDefined();
+      // The filtered channel's heading and rows no longer offer the filter already in force.
+      expect(button(tree, `Show tasks in ${name}`)).toBeUndefined();
+    });
+
+    it("keeps the label's button outside the row's, which still opens the task", () => {
+      mockState.overview = twoChannels;
+      const { tree, opened } = renderScreen(false, {});
+      const row = tree.root
+        .findAllByType("Pressable" as never)
+        .find((node) => String(node.props.accessibilityLabel).startsWith("Read the meter"))!;
+
+      expect(row.findAll((node) => node.props.accessibilityLabel === "Show tasks in General" && node !== row)).toEqual([]);
+      act(() => {
+        row.props.onPress();
+      });
+      expect(opened).toEqual([{ screenId: "tasks", params: { id: "t-r" } }]);
+    });
+  });
+
   it("renders read-only channel notes on TaskPage when channelNotes is present", () => {
     mockState.overview = sampleOverview;
     mockState.detail = {

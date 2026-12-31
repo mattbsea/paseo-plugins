@@ -40,13 +40,14 @@ function TaskRow({
   theme,
   task,
   selected,
-  channelLabel,
+  channel,
   onPress,
 }: {
   theme: PluginTheme;
   task: TaskListItem;
   selected: boolean;
-  channelLabel: string | null;
+  /** The channel named at the row's end, where the list mixes channels. */
+  channel: { name: string; onPress: () => void } | null;
   onPress: () => void;
 }) {
   const colors = theme.colors;
@@ -56,53 +57,81 @@ function TaskRow({
   const subtitle = taskStatusSubtitle(task);
   const rest = subtitle.startsWith(label) ? subtitle.slice(label.length) : ` · ${subtitle}`;
 
+  const ageText =
+    age === "" ? null : <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.caption }}>{age}</Text>;
+
+  // The channel label is a button beside the row's own, not inside it: pressing it must not open the task, and a
+  // screen reader cannot reach a button nested in another.
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`${task.title}, ${subtitle}`}
-      accessibilityState={{ selected }}
-      onPress={onPress}
+    <View
       style={{
         flexDirection: "row",
-        alignItems: "flex-start",
-        gap: 10,
-        paddingHorizontal: 10,
-        paddingVertical: 7,
         marginHorizontal: -10,
         borderRadius: 10,
         backgroundColor: selected ? colors.surface2 : "transparent",
       }}
     >
-      <View style={{ marginTop: 2, width: 16, alignItems: "center" }}>
-        {task.state === "working" ? (
-          <Spinner size={15} color={stateColor} />
-        ) : (
-          <Icon name={taskStateIcon(task.state)} size={15} color={stateColor} />
-        )}
-      </View>
-      <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-        <Text
-          style={{ color: colors.foreground, fontSize: FONT_SIZE.body, fontWeight: "500" }}
-          numberOfLines={1}
-        >
-          {task.title}
-        </Text>
-        <Text style={{ fontSize: FONT_SIZE.caption, color: colors.foregroundMuted }} numberOfLines={1}>
-          <Text style={{ color: stateColor }}>{label}</Text>
-          {rest}
-        </Text>
-      </View>
-      {age === "" && channelLabel === null ? null : (
-        <View style={{ alignItems: "flex-end", gap: 1, flexShrink: 0 }}>
-          {age === "" ? null : (
-            <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.caption }}>{age}</Text>
-          )}
-          {channelLabel === null ? null : (
-            <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.caption }}>{channelLabel}</Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${task.title}, ${subtitle}`}
+        accessibilityState={{ selected }}
+        onPress={onPress}
+        style={{
+          flex: 1,
+          minWidth: 0,
+          flexDirection: "row",
+          alignItems: "flex-start",
+          gap: 10,
+          paddingHorizontal: 10,
+          paddingVertical: 7,
+        }}
+      >
+        <View style={{ marginTop: 2, width: 16, alignItems: "center" }}>
+          {task.state === "working" ? (
+            <Spinner size={15} color={stateColor} />
+          ) : (
+            <Icon name={taskStateIcon(task.state)} size={15} color={stateColor} />
           )}
         </View>
+        <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+          <Text
+            style={{ color: colors.foreground, fontSize: FONT_SIZE.body, fontWeight: "500" }}
+            numberOfLines={1}
+          >
+            {task.title}
+          </Text>
+          <Text style={{ fontSize: FONT_SIZE.caption, color: colors.foregroundMuted }} numberOfLines={1}>
+            <Text style={{ color: stateColor }}>{label}</Text>
+            {rest}
+          </Text>
+        </View>
+        {channel !== null || ageText === null ? null : <View style={{ flexShrink: 0 }}>{ageText}</View>}
+      </Pressable>
+      {channel === null ? null : (
+        <View style={{ alignItems: "flex-end", flexShrink: 0, maxWidth: "40%" }}>
+          {/* The age and the space around it still open the task; the row's button already says so. */}
+          <Pressable
+            accessible={false}
+            focusable={false}
+            onPress={onPress}
+            style={{ alignSelf: "stretch", alignItems: "flex-end", paddingTop: 7, paddingRight: 10 }}
+          >
+            {ageText}
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Show tasks in ${channel.name}`}
+            onPress={channel.onPress}
+            hitSlop={6}
+            style={{ paddingTop: 1, paddingBottom: 7, paddingLeft: 6, paddingRight: 10 }}
+          >
+            <Text style={{ color: colors.accent, fontSize: FONT_SIZE.caption, fontWeight: "500" }} numberOfLines={1}>
+              {channel.name}
+            </Text>
+          </Pressable>
+        </View>
       )}
-    </Pressable>
+    </View>
   );
 }
 
@@ -265,6 +294,7 @@ function ChannelSection({
   doneExpanded,
   onToggleDone,
   onSelectTask,
+  onSelectChannel,
   onEditChannel,
 }: {
   theme: PluginTheme;
@@ -273,9 +303,23 @@ function ChannelSection({
   doneExpanded: boolean;
   onToggleDone: () => void;
   onSelectTask: (id: string) => void;
+  /** Null when the list is already filtered to this channel, so the heading is only a heading. */
+  onSelectChannel: (() => void) | null;
   onEditChannel: (channel: Channel) => void;
 }) {
   const colors = theme.colors;
+  const heading = (
+    <>
+      <ChannelBadge theme={theme} icon={group.channel.icon} size={20} iconSize={12} />
+      <Text
+        style={{ color: colors.foreground, fontSize: FONT_SIZE.body, fontWeight: "600", flexShrink: 1 }}
+        numberOfLines={1}
+      >
+        {group.channel.name}
+      </Text>
+    </>
+  );
+  const headingStyle = { flexDirection: "row" as const, alignItems: "center" as const, gap: 8, flexShrink: 1 };
   return (
     <View style={{ gap: 2 }}>
       <View
@@ -287,10 +331,20 @@ function ChannelSection({
           paddingBottom: 2,
         }}
       >
-        <ChannelBadge theme={theme} icon={group.channel.icon} size={20} iconSize={12} />
-        <Text style={{ color: colors.foreground, fontSize: FONT_SIZE.body, fontWeight: "600" }} numberOfLines={1}>
-          {group.channel.name}
-        </Text>
+        {onSelectChannel === null ? (
+          <View style={headingStyle}>{heading}</View>
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Show tasks in ${group.channel.name}`}
+            onPress={onSelectChannel}
+            hitSlop={6}
+            style={headingStyle}
+          >
+            {heading}
+            <Icon name="ChevronRight" size={12} color={colors.foregroundMuted} />
+          </Pressable>
+        )}
         <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.caption, fontWeight: "600" }}>
           {group.openCount}
         </Text>
@@ -314,7 +368,7 @@ function ChannelSection({
           theme={theme}
           task={task}
           selected={selectedTaskId === task.id}
-          channelLabel={null}
+          channel={null}
           onPress={() => onSelectTask(task.id)}
         />
       ))}
@@ -354,7 +408,7 @@ function ChannelSection({
                   theme={theme}
                   task={task}
                   selected={selectedTaskId === task.id}
-                  channelLabel={null}
+                  channel={null}
                   onPress={() => onSelectTask(task.id)}
                 />
               ))
@@ -643,6 +697,18 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
     return map;
   }, [data?.channels]);
 
+  /** A row's channel label, only while the list shows every channel. */
+  function rowChannel(slug: string): { name: string; onPress: () => void } | null {
+    if (channelFilter !== null) return null;
+    return { name: channelNames.get(slug) ?? slug, onPress: () => setChannelFilter(slug) };
+  }
+
+  /** The task page's channel name: back to the list, showing that channel. */
+  function showChannelTasks(slug: string): void {
+    setChannelFilter(slug);
+    selectTask(null);
+  }
+
   const showSplit = !compact && selectedTaskId !== null && (screenWidth === 0 || screenWidth >= 760);
   const showFullTask = selectedTaskId !== null && !showSplit;
   const twoColChannels = !showSplit && !compact && channelFilter === null && screenWidth >= 760 && grouped.channelGroups.length > 1;
@@ -777,10 +843,7 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
           pollSeconds={pollSeconds}
           navigation={navigation}
           onBack={() => selectTask(null)}
-          onSelectChannel={(slug) => {
-            setChannelFilter(slug);
-            selectTask(null);
-          }}
+          onSelectChannel={showChannelTasks}
           onSelectTask={(id) => selectTask(id)}
         />
       </View>
@@ -912,7 +975,7 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
                 theme={theme}
                 task={task}
                 selected={selectedTaskId === task.id}
-                channelLabel={channelFilter === null ? (channelNames.get(task.channel) ?? task.channel) : null}
+                channel={rowChannel(task.channel)}
                 onPress={() => selectTask(task.id)}
               />
             ))}
@@ -931,7 +994,7 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
                 theme={theme}
                 task={task}
                 selected={selectedTaskId === task.id}
-                channelLabel={channelFilter === null ? (channelNames.get(task.channel) ?? task.channel) : null}
+                channel={rowChannel(task.channel)}
                 onPress={() => selectTask(task.id)}
               />
             ))}
@@ -952,6 +1015,9 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
                   doneExpanded={doneOpen[group.channel.slug] === true}
                   onToggleDone={() => toggleDone(group.channel.slug)}
                   onSelectTask={(id) => selectTask(id)}
+                  onSelectChannel={
+                    channelFilter === group.channel.slug ? null : () => setChannelFilter(group.channel.slug)
+                  }
                   onEditChannel={(channel) => setEditingChannel(channel)}
                 />
               ))}
@@ -966,6 +1032,9 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
                   doneExpanded={doneOpen[group.channel.slug] === true}
                   onToggleDone={() => toggleDone(group.channel.slug)}
                   onSelectTask={(id) => selectTask(id)}
+                  onSelectChannel={
+                    channelFilter === group.channel.slug ? null : () => setChannelFilter(group.channel.slug)
+                  }
                   onEditChannel={(channel) => setEditingChannel(channel)}
                 />
               ))}
@@ -982,6 +1051,9 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
               doneExpanded={doneOpen[group.channel.slug] === true}
               onToggleDone={() => toggleDone(group.channel.slug)}
               onSelectTask={(id) => selectTask(id)}
+              onSelectChannel={
+                channelFilter === group.channel.slug ? null : () => setChannelFilter(group.channel.slug)
+              }
               onEditChannel={(channel) => setEditingChannel(channel)}
             />
           ))
@@ -1152,7 +1224,7 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
             pollSeconds={pollSeconds}
             navigation={navigation}
             onBack={() => selectTask(null)}
-            onSelectChannel={(slug) => setChannelFilter(slug)}
+            onSelectChannel={showChannelTasks}
             onSelectTask={(id) => selectTask(id)}
           />
         ) : null}

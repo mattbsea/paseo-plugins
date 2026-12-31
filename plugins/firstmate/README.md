@@ -248,7 +248,7 @@ FirstMate's has changed. The first mate adds or changes a watch only when you sa
 
 On Paseo 0.22 or newer, a **Tasks** link sits beside FirstMate in the sidebar with a badge counting
 tasks in **Needs you** and **To review**. Tasks opens a list grouped by channel, with **New channel**,
-rename/edit/archive channel modals, channel filtering (showing the channel's purpose), title search,
+rename/edit/archive channel modals, channel filtering (showing the channel's purpose; click any channel name in the list or on a task page to filter to it), title search,
 an **Add a task…** bar at the bottom (channel chip, **Later** toggle, opens the created task right away),
 and a task page with clickable question answer buttons, a **Workers** card (live/archived `task-crew`
 workers merged with `workers/<name>/`, status labels, closing reports, project chips, read-only

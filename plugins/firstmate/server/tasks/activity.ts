@@ -16,6 +16,7 @@ import { NUDGE_MESSAGE_ID_PREFIX } from "./stall";
 
 const MAX_LOG_TEXT_CHARS = 4000;
 const MAX_TRACKED_MESSAGES = 5000;
+const MAX_TURN_LOOKBACK_PAGES = 6;
 
 interface AgentTag {
   role: string;
@@ -47,10 +48,75 @@ function isInjectedMessage(text: string, clientMessageId?: string): boolean {
   );
 }
 
-function turnEntriesFor(entries: readonly TimelineEntry[], turnId: string | null): TimelineEntry[] {
+export function turnEntriesFor(entries: readonly TimelineEntry[], turnId: string | null): TimelineEntry[] {
   const tags = entries.flatMap((entry) => (entry.turnId === undefined ? [] : [entry.turnId]));
-  if (turnId !== null && tags.length > 0 && !tags.includes(turnId)) return [];
-  return [...entries];
+  if (turnId === null || tags.length === 0) return [...entries];
+  if (!tags.includes(turnId)) return [];
+  if (new Set(tags).size === 1) return [...entries];
+  return entries.filter((entry) => entry.turnId === turnId);
+}
+
+export async function readTaskTurnEntries(
+  paseo: PaseoApi,
+  agentId: string,
+  turnId: string | null,
+): Promise<TimelineEntry[]> {
+  const timeline = paseo.agents.ref(agentId).timeline;
+  let page = await timeline.refetch({
+    direction: "tail",
+    limit: 1,
+    projection: "projected",
+    wholeTurns: true,
+  });
+  const initialTags = page.entries.flatMap((entry) => (entry.turnId === undefined ? [] : [entry.turnId]));
+  if (turnId === null || initialTags.length === 0) {
+    return turnEntriesFor(page.entries, turnId);
+  }
+
+  const chunks: TimelineEntry[][] = [];
+  let found = false;
+  let expectedEpoch: string | null = typeof page.epoch === "string" ? page.epoch : null;
+  let prevCursorSeq: number | null = null;
+
+  for (let lookback = 0; ; lookback += 1) {
+    if (typeof page.epoch === "string") {
+      if (expectedEpoch === null) expectedEpoch = page.epoch;
+      else if (page.epoch !== expectedEpoch) break;
+    }
+
+    const pageTags = page.entries.flatMap((entry) => (entry.turnId === undefined ? [] : [entry.turnId]));
+    const matched = pageTags.length === 0 ? [] : turnEntriesFor(page.entries, turnId);
+    if (matched.length > 0) {
+      chunks.unshift(matched);
+      found = true;
+      if (pageTags[0] !== turnId) break;
+    } else if (found) {
+      break;
+    }
+
+    if (lookback >= MAX_TURN_LOOKBACK_PAGES) break;
+    if (page.hasOlder !== true || page.startCursor === null || page.startCursor === undefined) break;
+    if (
+      expectedEpoch !== null &&
+      typeof page.startCursor.epoch === "string" &&
+      page.startCursor.epoch !== expectedEpoch
+    ) {
+      break;
+    }
+    if (prevCursorSeq !== null && page.startCursor.seq >= prevCursorSeq) break;
+
+    const cursor = page.startCursor;
+    prevCursorSeq = cursor.seq;
+    page = await timeline.refetch({
+      direction: "before",
+      cursor,
+      limit: 1,
+      projection: "projected",
+      wholeTurns: true,
+    });
+  }
+
+  return chunks.flat();
 }
 
 function latestTodoSteps(
@@ -134,14 +200,7 @@ export class TaskActivityTracker {
 
     if (tag.role === CREW_LABELS.taskRole && input.outcome.kind !== "canceled") {
       try {
-        const readTurn =
-          input.readTurn ??
-          (async (paseo: PaseoApi, agentId: string, turnId: string | null) => {
-            const page = await paseo.agents
-              .ref(agentId)
-              .timeline.refetch({ direction: "tail", limit: 1, projection: "projected", wholeTurns: true });
-            return turnEntriesFor(page.entries, turnId);
-          });
+        const readTurn = input.readTurn ?? readTaskTurnEntries;
         const entries = await readTurn(input.paseo, input.agentId, input.turnId);
         const initialId = `${INITIAL_PROMPT_ID_PREFIX}${tag.taskId}`;
 

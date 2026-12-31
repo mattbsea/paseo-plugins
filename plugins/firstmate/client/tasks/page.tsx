@@ -268,23 +268,26 @@ function StepRow({
   theme,
   step,
   isLast,
+  working,
 }: {
   theme: PluginTheme;
   step: TaskStep;
   isLast: boolean;
+  working: boolean;
 }) {
   const colors = theme.colors;
   const done = step.status === "completed";
   const now = step.status === "in_progress";
+  const spinning = now && working;
   return (
     <View style={{ flexDirection: "row", gap: 10 }}>
       <View style={{ alignItems: "center", width: 16 }}>
         <View style={{ marginTop: 2 }}>
-          {now ? (
+          {spinning ? (
             <Spinner size={15} color={colors.accent} />
           ) : (
             <Icon
-              name={done ? "CheckCircle2" : "CircleDashed"}
+              name={done ? "CheckCircle2" : now ? "CircleDot" : "CircleDashed"}
               size={15}
               color={colors.foregroundMuted}
             />
@@ -299,7 +302,7 @@ function StepRow({
           style={{
             color: done ? colors.foregroundMuted : colors.foreground,
             fontSize: FONT_SIZE.small,
-            fontWeight: now ? "600" : "400",
+            fontWeight: spinning ? "600" : "400",
             lineHeight: lineHeightFor(FONT_SIZE.small),
           }}
         >
@@ -1002,11 +1005,17 @@ export function TaskPage({
         {stepsExpanded ? (
           <View>
             {steps.map((step, index) => (
-              <StepRow key={`${index}:${step.text}`} theme={theme} step={step} isLast={index === steps.length - 1} />
+              <StepRow
+                key={`${index}:${step.text}`}
+                theme={theme}
+                step={step}
+                isLast={index === steps.length - 1}
+                working={task.state === "working"}
+              />
             ))}
           </View>
         ) : activeStep === null ? null : (
-          <StepRow theme={theme} step={activeStep} isLast={true} />
+          <StepRow theme={theme} step={activeStep} isLast={true} working={task.state === "working"} />
         )}
       </View>
     );

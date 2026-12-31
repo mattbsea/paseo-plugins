@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FirstmateConfigSchema, type FirstmateConfig } from "../../shared/fleet";
 import type { PaseoAgent, PaseoApi, TimelineEntry } from "../host-types";
-import { TaskActivityTracker } from "./activity";
+import { TaskActivityTracker, readTaskTurnEntries, turnEntriesFor } from "./activity";
 import { assertNoAncestorInstructionFiles, findAncestorInstructionFiles } from "./ancestors";
 import { TASK_FALLBACK_SYSTEM_PROMPT, registerTaskOpenHook, renderTaskCharter, seedTaskCharter } from "./charter";
 import { runFmTasks } from "./command";
@@ -749,4 +749,254 @@ describe("task creation, desks, queueing, retries, delete, model change, and act
     expect(turnEvent.text).toBe("Drip line selected.");
     expect(turnEvent.steps).toEqual([{ text: "Size drip line", status: "completed", detail: null }]);
   }, 15_000);
+
+  it("pages backward via startCursor when a newer queued turn already took the tail", async () => {
+    const fake = makeFakePaseo();
+    const tracker = new TaskActivityTracker();
+    const cfg = makeConfig({ tasksProvider: "codex/gpt-5.4", tasksModeId: "full-access" });
+    const hooks = {
+      createProjectDir: async () => "prj_tasks",
+      renameProjectDir: async () => {},
+      userHome: join(tempRoot, "no-user"),
+    };
+
+    const task = await createTaskAndLaunch(
+      fake.paseo,
+      async () => cfg,
+      tasksRoot,
+      { channel: "general", brief: "Lookback task", later: false, from: "screen" },
+      hooks,
+    );
+    const agentId = task.agentId!;
+    const refetch = vi.fn(async (opts: { direction?: string; cursor?: { epoch: string; seq: number } }) => {
+      if (opts.direction === "tail") {
+        return {
+          epoch: "e1",
+          hasOlder: true,
+          startCursor: { epoch: "e1", seq: 10 },
+          entries: [
+            { seqStart: 10, seqEnd: 10, turnId: "t2", item: { type: "user_message", text: "<paseo-system>agent_finished</paseo-system>" } },
+            { seqStart: 11, seqEnd: 11, turnId: "t2", item: { type: "assistant_message", text: "Handling notification." } },
+          ] as unknown as TimelineEntry[],
+        };
+      }
+      if (opts.direction === "before" && opts.cursor?.seq === 10) {
+        return {
+          epoch: "e1",
+          hasOlder: true,
+          startCursor: { epoch: "e1", seq: 4 },
+          entries: [
+            { seqStart: 4, seqEnd: 4, turnId: "t1", item: { type: "user_message", text: "Finish the report", clientMessageId: "msg-t1" } },
+            { seqStart: 5, seqEnd: 5, turnId: "t1", item: { type: "todo", items: [{ text: "Write report", status: "completed", completed: true }] } },
+            { seqStart: 6, seqEnd: 6, turnId: "t1", item: { type: "assistant_message", text: "Ready for review." } },
+          ] as unknown as TimelineEntry[],
+        };
+      }
+      if (opts.direction === "before" && opts.cursor?.seq === 4) {
+        return {
+          epoch: "e1",
+          hasOlder: false,
+          startCursor: { epoch: "e1", seq: 1 },
+          entries: [
+            { seqStart: 1, seqEnd: 1, turnId: "t0", item: { type: "user_message", text: "Initial brief" } },
+          ] as unknown as TimelineEntry[],
+        };
+      }
+      throw new Error(`Unexpected refetch: ${JSON.stringify(opts)}`);
+    });
+
+    const origRef = fake.paseo.agents.ref.bind(fake.paseo.agents);
+    const pagedPaseo = {
+      ...fake.paseo,
+      agents: {
+        ...fake.paseo.agents,
+        ref(id: string) {
+          const handle = origRef(id);
+          return { ...handle, timeline: { refetch } };
+        },
+      },
+    } as unknown as PaseoApi;
+
+    tracker.rememberAgent(agentId, { "firstmate.role": "task", "firstmate.task": task.id });
+    await tracker.recordTurnAfter({
+      paseo: pagedPaseo,
+      tasksRoot,
+      agentId,
+      turnId: "t1",
+      outcome: { kind: "completed" },
+    });
+
+    expect(refetch).toHaveBeenNthCalledWith(1, {
+      direction: "tail",
+      limit: 1,
+      projection: "projected",
+      wholeTurns: true,
+    });
+    expect(refetch).toHaveBeenNthCalledWith(2, {
+      direction: "before",
+      cursor: { epoch: "e1", seq: 10 },
+      limit: 1,
+      projection: "projected",
+      wholeTurns: true,
+    });
+
+    const shown = await runFmTasks(tasksRoot, ["task", "show", task.id, "--activity"]);
+    const activity = (shown.task as { activity: Array<Record<string, unknown>> }).activity;
+    const messageEvents = activity.filter((e) => e.type === "message");
+    expect(messageEvents).toHaveLength(1);
+    expect(messageEvents[0]!.text).toBe("Finish the report");
+    const turnEvent = activity.find((e) => e.type === "turn")!;
+    expect(turnEvent.text).toBe("Ready for review.");
+    expect(turnEvent.steps).toEqual([{ text: "Write report", status: "completed", detail: null }]);
+  }, 15_000);
+
+  it("reassembles a multi-page turn in chronological order and stops at an older turn", async () => {
+    const fake = makeFakePaseo();
+    const tracker = new TaskActivityTracker();
+    const cfg = makeConfig({ tasksProvider: "codex/gpt-5.4", tasksModeId: "full-access" });
+    const hooks = {
+      createProjectDir: async () => "prj_tasks",
+      renameProjectDir: async () => {},
+      userHome: join(tempRoot, "no-user"),
+    };
+
+    const task = await createTaskAndLaunch(
+      fake.paseo,
+      async () => cfg,
+      tasksRoot,
+      { channel: "general", brief: "Multi-page task", later: false, from: "screen" },
+      hooks,
+    );
+    const agentId = task.agentId!;
+    const refetch = vi.fn(async (opts: { direction?: string; cursor?: { epoch: string; seq: number } }) => {
+      if (opts.direction === "tail") {
+        return {
+          epoch: "e1",
+          hasOlder: true,
+          startCursor: { epoch: "e1", seq: 6 },
+          entries: [
+            { seqStart: 6, seqEnd: 6, turnId: "t1", item: { type: "todo", items: [{ text: "Run tests", status: "completed", completed: true }] } },
+            { seqStart: 7, seqEnd: 7, turnId: "t1", item: { type: "assistant_message", text: "All checks passed." } },
+          ] as unknown as TimelineEntry[],
+        };
+      }
+      if (opts.direction === "before" && opts.cursor?.seq === 6) {
+        return {
+          epoch: "e1",
+          hasOlder: true,
+          startCursor: { epoch: "e1", seq: 2 },
+          entries: [
+            { seqStart: 2, seqEnd: 2, turnId: "t0", item: { type: "user_message", text: "Older turn message" } },
+            { seqStart: 3, seqEnd: 3, turnId: "t1", item: { type: "user_message", text: "Verify everything", clientMessageId: "msg-multi" } },
+            { seqStart: 4, seqEnd: 4, turnId: "t1", item: { type: "todo", items: [{ text: "Run tests", status: "in_progress", completed: false }] } },
+            { seqStart: 5, seqEnd: 5, turnId: "t1", item: { type: "assistant_message", text: "Running checks." } },
+          ] as unknown as TimelineEntry[],
+        };
+      }
+      throw new Error(`Should have stopped at t0, got: ${JSON.stringify(opts)}`);
+    });
+
+    const origRef = fake.paseo.agents.ref.bind(fake.paseo.agents);
+    const pagedPaseo = {
+      ...fake.paseo,
+      agents: {
+        ...fake.paseo.agents,
+        ref(id: string) {
+          const handle = origRef(id);
+          return { ...handle, timeline: { refetch } };
+        },
+      },
+    } as unknown as PaseoApi;
+
+    tracker.rememberAgent(agentId, { "firstmate.role": "task", "firstmate.task": task.id });
+    await tracker.recordTurnAfter({
+      paseo: pagedPaseo,
+      tasksRoot,
+      agentId,
+      turnId: "t1",
+      outcome: { kind: "completed" },
+    });
+
+    expect(refetch).toHaveBeenCalledTimes(2);
+    const shown = await runFmTasks(tasksRoot, ["task", "show", task.id, "--activity"]);
+    const activity = (shown.task as { activity: Array<Record<string, unknown>> }).activity;
+    const messageEvents = activity.filter((e) => e.type === "message");
+    expect(messageEvents).toHaveLength(1);
+    expect(messageEvents[0]!.text).toBe("Verify everything");
+    const turnEvent = activity.find((e) => e.type === "turn")!;
+    expect(turnEvent.text).toBe("All checks passed.");
+    expect(turnEvent.steps).toEqual([{ text: "Run tests", status: "completed", detail: null }]);
+
+    // Verify untagged opening prompt row is preserved on a single-turn page,
+    // while mixed-turn pages include only entries tagged with turnId.
+    const singlePage = [
+      { seqStart: 1, seqEnd: 1, item: { type: "user_message", text: "Untagged prompt" } },
+      { seqStart: 2, seqEnd: 2, turnId: "t1", item: { type: "assistant_message", text: "Done." } },
+    ] as unknown as TimelineEntry[];
+    expect(turnEntriesFor(singlePage, "t1")).toHaveLength(2);
+
+    const mixedPage = [
+      { seqStart: 1, seqEnd: 1, turnId: "t0", item: { type: "assistant_message", text: "Old." } },
+      { seqStart: 2, seqEnd: 2, item: { type: "user_message", text: "Untagged gap" } },
+      { seqStart: 3, seqEnd: 3, turnId: "t1", item: { type: "assistant_message", text: "Current." } },
+    ] as unknown as TimelineEntry[];
+    expect(turnEntriesFor(mixedPage, "t1").map((e) => e.seqStart)).toEqual([3]);
+  }, 15_000);
+
+  it("stops lookback cleanly on epoch change or non-decreasing cursor", async () => {
+    const makePagedPaseo = (refetch: ReturnType<typeof vi.fn>) =>
+      ({
+        agents: { ref: () => ({ timeline: { refetch } }) },
+      }) as unknown as PaseoApi;
+
+    // 1. Page epoch changes from "e1" to "e2"
+    const epochChangeRefetch = vi.fn(async (opts: { direction?: string }) => {
+      if (opts.direction === "tail") {
+        return {
+          epoch: "e1",
+          hasOlder: true,
+          startCursor: { epoch: "e1", seq: 10 },
+          entries: [{ seqStart: 10, seqEnd: 10, turnId: "t2", item: { type: "assistant_message", text: "New." } }],
+        };
+      }
+      return {
+        epoch: "e2",
+        hasOlder: true,
+        startCursor: { epoch: "e2", seq: 5 },
+        entries: [{ seqStart: 5, seqEnd: 5, turnId: "t1", item: { type: "assistant_message", text: "Wrong epoch." } }],
+      };
+    });
+    expect(await readTaskTurnEntries(makePagedPaseo(epochChangeRefetch), "a1", "t1")).toEqual([]);
+    expect(epochChangeRefetch).toHaveBeenCalledTimes(2);
+
+    // 2. startCursor epoch mismatches tail page epoch
+    const cursorEpochRefetch = vi.fn(async () => ({
+      epoch: "e1",
+      hasOlder: true,
+      startCursor: { epoch: "e2", seq: 10 },
+      entries: [{ seqStart: 10, seqEnd: 10, turnId: "t2", item: { type: "assistant_message", text: "New." } }],
+    }));
+    expect(await readTaskTurnEntries(makePagedPaseo(cursorEpochRefetch), "a1", "t1")).toEqual([]);
+    expect(cursorEpochRefetch).toHaveBeenCalledTimes(1);
+
+    // 3. Non-decreasing cursor (equal seq: 10 after 10)
+    const equalCursorRefetch = vi.fn(async (opts: { direction?: string }) => ({
+      epoch: "e1",
+      hasOlder: true,
+      startCursor: { epoch: "e1", seq: 10 },
+      entries: [{ seqStart: 10, seqEnd: 10, turnId: opts.direction === "tail" ? "t2" : "t3", item: { type: "assistant_message", text: "Still not t1." } }],
+    }));
+    expect(await readTaskTurnEntries(makePagedPaseo(equalCursorRefetch), "a1", "t1")).toEqual([]);
+    expect(equalCursorRefetch).toHaveBeenCalledTimes(2);
+
+    // 4. Non-decreasing cursor (increasing seq: 12 after 10)
+    const increasingCursorRefetch = vi.fn(async (opts: { direction?: string }) => ({
+      epoch: "e1",
+      hasOlder: true,
+      startCursor: { epoch: "e1", seq: opts.direction === "tail" ? 10 : 12 },
+      entries: [{ seqStart: 10, seqEnd: 10, turnId: opts.direction === "tail" ? "t2" : "t3", item: { type: "assistant_message", text: "Still not t1." } }],
+    }));
+    expect(await readTaskTurnEntries(makePagedPaseo(increasingCursorRefetch), "a1", "t1")).toEqual([]);
+    expect(increasingCursorRefetch).toHaveBeenCalledTimes(2);
+  });
 });

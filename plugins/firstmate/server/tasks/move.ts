@@ -459,7 +459,7 @@ async function scanLeftBehind(tasksRoot: string, journal: Journal, unjudged: str
     const folder = join(channel, entry.name);
     const other = await taskIdOf(folder);
     if (other === null || other === journal.id) continue;
-    for (const name of ["summary.md", "brief.md"]) {
+    for (const name of ["summary.md", "brief.md", "prepared-brief.md"]) {
       if (await snippetMentions(join(folder, name), journal.id)) {
         pushNote(unjudged, `${name} of ${other} in #${journal.from} mentions this task`);
       }

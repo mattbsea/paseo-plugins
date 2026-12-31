@@ -9,6 +9,10 @@ read before you move.
 
 ## [Unreleased]
 
+### Added
+
+- **A new task is briefed before its agent works** (Paseo 0.22+), the way a worker is. A one-shot helper, on the first mate's model, reads your standing orders, the learnings, the project list, the channel's notes and the other tasks' summaries, and writes `prepared-brief.md` in the task folder: your request word for word, then context, scope, definition of done and open questions. For a task filed with a written brief (queued, filed by a watch or by the first mate) the plugin runs the helper first; in **Add a task** the new agent has it done on your first message, before any work. A helper that fails or takes too long never blocks the task: the agent gets your words alone.
+
 ### Changed
 
 - **Add a task opens the new task's chat** (Paseo 0.22+): the agent starts with no prompt, and your first message there, attachments included, is the brief. Queued tasks, and hosts without the embedded chat, keep the text box. A task not yet sent a message reads **No message yet**, takes no slot of the running-task limit, is never nudged, and can be deleted.

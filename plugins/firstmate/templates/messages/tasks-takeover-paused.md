@@ -2,7 +2,7 @@
 
 You are taking over task `{{id}}` from an earlier task agent, which has been archived. The task is **paused**: start and prompt no worker, and create no heartbeat, until the captain resumes it. Read `./here.json` first.
 
-## The captain's request (`brief.md`)
+## The captain's request (`prepared-brief.md`, or `brief.md` where there is none)
 
 {{brief}}
 

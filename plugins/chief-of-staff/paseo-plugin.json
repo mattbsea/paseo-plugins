@@ -1,0 +1,8 @@
+{
+  "id": "chief-of-staff",
+  "name": "Chief of Staff",
+  "description": "Talk to one chief of staff agent: guided setup interview, delegation rules, and a Decision Inbox beside your chat",
+  "requirements": {
+    "paseo": ">=0.22.4"
+  }
+}

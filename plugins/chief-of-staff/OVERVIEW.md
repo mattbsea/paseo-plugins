@@ -1,0 +1,9 @@
+Adds a Paseo-native Chief of Staff agent paired with a Decision Inbox beside your chat.
+
+Launch or adopt a single Chief of Staff agent in a private home folder. On first launch, it runs an eight-step setup interview one question at a time to capture your goals, connected Paseo workspaces and agents, check cadence, quiet hours, sources, and delegation rules in `profile.md` and `delegation.md`. During checks, it verifies open items against live sources, nudges stuck agents when permitted, delegates new work to dedicated workspaces, and brings only choices that need you into `board.json`.
+
+The plugin renders `board.json` directly inside Paseo as a responsive Decision Inbox with To Decide, To Read, In progress, Done, and Routines views, priority and routine filters, search, importance and recency sorting, reply history, safe links, optimistic sent tracking, and quick option buttons that deliver `Board <id>: <answer>` back into the chat without interrupting an active turn. A Files pane provides quick access to `profile.md`, `delegation.md`, `board.json`, `log.md`, and `AGENTS.md` with conflict-checked saving.
+
+Setup requires Paseo 0.22.4 or later on desktop, web, iOS, or Android. Enable Paseo agent tools (`mcp.injectIntoAgents`) so the Chief of Staff can inspect and message other agents and schedule recurring checks on its own session with heartbeats. You can configure the private home folder path, poll interval (2 to 60 seconds), split pane ratio, and default decision sort order in Settings > Plugins > Chief of Staff.
+
+The plugin reads and writes files only inside the configured private home folder and plugin configuration under the daemon's `plugin-data/chief-of-staff/` directory. Internal fields on `board.json` are stripped by the daemon before reaching the app. The plugin runs no separate HTTP server, needs no browser extension, and sends no data outside Paseo.

@@ -436,6 +436,8 @@ export function TaskPage({
         backgroundColor: colors.surface1,
       },
       chipText: { color: colors.foreground, fontSize: FONT_SIZE.caption, fontWeight: "500" as const },
+      channelChip: { borderColor: withAlpha(colors.accent, "88"), backgroundColor: withAlpha(colors.accent, "18") },
+      channelChipText: { color: colors.accent, fontWeight: "600" as const },
       spacer: { flex: 1 },
       body: { padding: compact ? 14 : 24, gap: 12, maxWidth: 900, width: "100%" as const, alignSelf: "center" as const },
       embeddedTop: {
@@ -625,6 +627,18 @@ export function TaskPage({
   const stateColor = taskStateTone(theme, task.state);
   const stateLabel = taskStateLine(task);
   const channelName = channel?.name ?? task.channel;
+  const compactChannel = compact ? (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Show tasks in ${channelName}`}
+      onPress={() => onSelectChannel(task.channel)}
+      hitSlop={8}
+    >
+      <Text style={styles.meta}>
+        · <Text style={{ color: theme.colors.accent, fontWeight: "600" }}>{channelName}</Text>
+      </Text>
+    </Pressable>
+  ) : null;
   const model = taskModelLabel(task);
   const summary = task.summary;
   const brief = detail?.brief?.trim() ?? "";
@@ -1309,8 +1323,13 @@ export function TaskPage({
         ) : (
           <>
             <ChannelBadge theme={theme} icon={channel?.icon ?? "hash"} size={22} iconSize={13} />
-            <Pressable accessibilityRole="button" style={styles.chip} onPress={() => onSelectChannel(task.channel)}>
-              <Text style={styles.chipText}>{channelName}</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Show tasks in ${channelName}`}
+              style={[styles.chip, styles.channelChip]}
+              onPress={() => onSelectChannel(task.channel)}
+            >
+              <Text style={[styles.chipText, styles.channelChipText]}>{channelName}</Text>
             </Pressable>
             {(summary?.repos ?? []).map((repo) => (
               <View key={`${repo.name}@${repo.branch ?? ""}`} style={styles.chip}>
@@ -1398,7 +1417,7 @@ export function TaskPage({
                     <Icon name={taskStateIcon(task.state)} size={12} color={stateColor} />
                   )}
                   <Text style={[styles.meta, { color: stateColor, fontWeight: "600" }]}>{stateLabel}</Text>
-                  {compact ? <Text style={styles.meta}>· {channelName}</Text> : null}
+                  {compactChannel}
                   {updatedText === "" ? null : <Text style={styles.meta}>· {updatedText}</Text>}
                 </View>
               </View>
@@ -1458,7 +1477,7 @@ export function TaskPage({
                 <Icon name={taskStateIcon(task.state)} size={13} color={stateColor} />
               )}
               <Text style={[styles.meta, { color: stateColor, fontWeight: "600" }]}>{stateLabel}</Text>
-              {compact ? <Text style={styles.meta}>· {channelName}</Text> : null}
+              {compactChannel}
               {updatedText === "" ? null : <Text style={styles.meta}>· updated {updatedText}</Text>}
               {calloutText === null && task.detail !== null && task.detail !== stateLabel ? (
                 <Text style={styles.meta}>· {task.detail}</Text>

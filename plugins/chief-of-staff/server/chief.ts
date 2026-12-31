@@ -92,7 +92,7 @@ async function startChief(
   start: "launch" | "restart",
 ): Promise<{ agentId: string; workspaceId: string | null }> {
   const home = resolveHome(config);
-  await prepareHome(home);
+  await prepareHome(home, config);
   const setupNeeded = await readSetupNeeded(home);
   const opening = openingPrompt(setupNeeded);
   const prompt = start === "restart" ? `${opening}\n\n${restartNote()}` : opening;
@@ -131,7 +131,7 @@ export async function adoptChief(paseo: PaseoApi, agentId: string): Promise<Chie
         `A Chief of Staff is already aboard (${current.agent.title ?? current.agent.id}). Release it in Chief of Staff settings first.`,
       );
     }
-    await prepareHome(resolveHome(config));
+    await prepareHome(resolveHome(config), config);
     return updateChiefConfig({ chiefAgentId: agentId });
   });
 }

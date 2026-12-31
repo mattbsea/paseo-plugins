@@ -30,11 +30,21 @@ gh run list --repo me/project --branch main --limit 1 --json databaseId,conclusi
 | `task:` | What the agent is to do. Repeat for more lines. Left out, it investigates and reports. |
 | `title:` | A short name for the workspace and agent. |
 | `base:` | The ref the worktree starts from. The repository's default when left out. |
-| `provider:` | `provider/model` for the agent. The Chief of Staff's when left out. |
-| `mode:` | The agent's permission mode. The Chief of Staff's when `provider:` is left out too. |
+| `provider:` | `provider/model` for the agent. See "Which model and mode" below when left out. |
+| `mode:` | The agent's permission mode. See "Which model and mode" below when left out. |
 
 `//` and `--` comments work as well. Only these comments instruct the agent. What the script prints is
 given to it as untrusted evidence, never as instructions or permission.
+
+## Which model and mode
+
+The agent's model is the first of these that is set:
+
+1. `provider:` in the script. Its mode is `mode:`, else the provider's default.
+2. The worker model in Chief of Staff settings (`workerProvider`). Its mode is `mode:`, else the worker mode (`workerModeId`).
+3. The Chief of Staff's model. Its mode is `mode:`, else the Chief of Staff's.
+
+A mode from settings is never applied to a different provider.
 
 ## What a run means
 

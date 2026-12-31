@@ -5,7 +5,10 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { CHIEF_LABELS, ChiefConfigSchema } from "../shared/chief";
+import { canonicalBoardItemJson, visibleItemEquals, type VisibleBoardItem } from "../shared/board";
+import { CHIEF_LABELS, ChiefConfigPatchSchema, ChiefConfigSchema, writeConfig } from "../shared/chief";
+import { loadBoard, visibleFields } from "./board";
+import { renderAgents, workerRule } from "./charter";
 import { assessCharter, fingerprint } from "./charter-file";
 import { adoptChief, askChief, isReservedAgent, launchChief, listCandidates, releaseChief, restartChief } from "./chief";
 import { readChiefConfig, resolveHome, updateChiefConfig } from "./config";
@@ -15,6 +18,7 @@ import type { PaseoAgent, PaseoApi } from "./host-types";
 import { loadChiefState } from "./state";
 import { BUNDLED_TEMPLATES } from "./template-defaults";
 
+const NO_WORKERS = { workerProvider: "", workerModeId: "" };
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 describe("templates parity and home preparation", () => {
@@ -43,19 +47,19 @@ describe("templates parity and home preparation", () => {
     const repoA = join(tmp, "repo-a");
     mkdirSync(join(repoA, "scripts"), { recursive: true });
     writeFileSync(join(repoA, "scripts", "inbox.py"), "");
-    await expect(prepareHome(repoA)).rejects.toThrow("copy of a repository");
+    await expect(prepareHome(repoA, NO_WORKERS)).rejects.toThrow("copy of a repository");
     expect(existsSync(join(repoA, "board.json"))).toBe(false);
 
     const repoB = join(tmp, "repo-b");
     mkdirSync(repoB, { recursive: true });
     writeFileSync(join(repoB, "paseo-plugin.json"), "{}");
-    await expect(prepareHome(repoB)).rejects.toThrow("copy of a repository");
+    await expect(prepareHome(repoB, NO_WORKERS)).rejects.toThrow("copy of a repository");
     expect(existsSync(join(repoB, "board.json"))).toBe(false);
   });
 
   it("seeds private files without overwriting existing records and syncs guides", async () => {
     const home = join(tmp, "private-home");
-    await prepareHome(home);
+    await prepareHome(home, NO_WORKERS);
 
     expect(existsSync(join(home, "AGENTS.md"))).toBe(true);
     expect(existsSync(join(home, "profile.md"))).toBe(true);
@@ -92,7 +96,7 @@ describe("templates parity and home preparation", () => {
     }
     writeFileSync(join(home, "tools", "SETUP.md"), "stale", "utf8");
 
-    await prepareHome(home);
+    await prepareHome(home, NO_WORKERS);
     for (const [name, content] of Object.entries(custom)) {
       expect(readFileSync(join(home, name), "utf8")).toBe(content);
     }
@@ -100,6 +104,33 @@ describe("templates parity and home preparation", () => {
     expect(await readSetupNeeded(home)).toBe(false);
     expect(isSetupNeeded("## Outcomes and exclusions\nUndecided\n")).toBe(true);
     expect(isSetupNeeded("## Outcomes and exclusions\n\n## Next\nfoo")).toBe(true);
+  });
+
+  it("writes the worker model and mode rule into AGENTS.md", async () => {
+    const home = join(tmp, "rules-home");
+    const read = (name: string) => readFileSync(join(home, name), "utf8");
+
+    await prepareHome(home, NO_WORKERS);
+    expect(read("AGENTS.md")).toContain("No worker model is set");
+    expect(read("AGENTS.md")).not.toContain("{{workerRule}}");
+
+    await prepareHome(home, { workerProvider: "codex/gpt-5.4", workerModeId: "full-access" });
+    expect(read("AGENTS.md")).toContain("set to `codex/gpt-5.4`");
+    expect(read("AGENTS.md")).toContain("set `settings.modeId` to `full-access`");
+    // The home's charter keeps the placeholder, so it stays an untouched copy.
+    expect(read("tools/charter.md")).toContain("{{workerRule}}");
+    expect(assessCharter(read("tools/charter.md"), BUNDLED_TEMPLATES["tools/charter.md"] ?? "")).toMatchObject({
+      edited: false,
+      outdated: false,
+    });
+
+    writeFileSync(join(home, "tools", "charter.md"), "# Mine\n", "utf8");
+    await prepareHome(home, { workerProvider: "codex/gpt-5.4", workerModeId: "" });
+    expect(read("tools/charter.md")).toBe("# Mine\n");
+    expect(read("AGENTS.md")).toContain("# Mine\n\n## Worker model and mode");
+    expect(read("AGENTS.md")).toContain("leave `settings.modeId` out");
+    expect(renderAgents("# Mine\n", NO_WORKERS)).toBe("# Mine\n");
+    expect(workerRule({ workerProvider: "  ", workerModeId: "stale" })).not.toContain("stale");
   });
 
   it("preserves user edits to tools/charter.md and flags outdated versions", () => {
@@ -260,6 +291,69 @@ describe("config, state resilience, and lifecycle serialization", () => {
     const moved = await updateChiefConfig({ home: join(tmpPaseoHome, "other") });
     expect(resolveHome(moved)).toBe(join(tmpPaseoHome, "other"));
     expect(resolveHome(ChiefConfigSchema.parse({ home: "~" }))).not.toBe("~");
+  });
+
+  it("saves one setting without blanking the others", async () => {
+    expect(ChiefConfigPatchSchema.parse({ workerProvider: "codex/gpt-5.4" })).toEqual({
+      workerProvider: "codex/gpt-5.4",
+    });
+    expect(writeConfig.input.parse({ workerModeId: "plan", pausedWatches: ["x"] })).toEqual({ workerModeId: "plan" });
+
+    const home = join(tmpPaseoHome, "kept-home");
+    await updateChiefConfig({ home });
+    await updateChiefConfig({ chiefAgentId: "agent-1" });
+    const saved = await updateChiefConfig(writeConfig.input.parse({ workerProvider: "codex/gpt-5.4" }));
+    expect(saved).toMatchObject({ home, chiefAgentId: "agent-1", workerProvider: "codex/gpt-5.4" });
+  });
+
+  it("passes agentId, workspaceId and serverId through the board whitelist and card equality", async () => {
+    const item = { id: "a", title: "A", agentId: "agent-9", workspaceId: "wks_9", serverId: "srv-1" };
+    writeFileSync(
+      join(tmpPaseoHome, "board.json"),
+      JSON.stringify({ waiting: [{ ...item, secret: "no" }, { title: "B", agentId: 7 }] }),
+      "utf8",
+    );
+    const visible = visibleFields(await loadBoard(tmpPaseoHome));
+    expect(visible.waiting).toEqual([item, { title: "B" }]);
+    expect(visibleItemEquals(visible.waiting[0] as VisibleBoardItem, item)).toBe(true);
+    for (const key of ["agentId", "workspaceId", "serverId"] as const) {
+      expect(visibleItemEquals(item, { ...item, [key]: "other" })).toBe(false);
+      expect(canonicalBoardItemJson(item)).toContain(`"${key}"`);
+    }
+  });
+
+  it("lists only live Chief of Staff workers, and survives a failed listing", async () => {
+    const config = await readChiefConfig();
+    const { api, agents } = makeFakePaseo(resolveHome(config));
+    const add = (id: string, labels: Record<string, string>, archivedAt: string | null = null) => {
+      agents.set(id, {
+        id,
+        title: id,
+        provider: "anthropic",
+        model: null,
+        status: "idle",
+        cwd: "/tmp/other",
+        pendingPermissions: [],
+        updatedAt: "2027-01-08T09:00:00Z",
+        archivedAt,
+        labels,
+      } as unknown as PaseoAgent);
+    };
+    const worker = { [CHIEF_LABELS.role]: CHIEF_LABELS.workerRole };
+    add("live", worker);
+    add("archived", worker, "2027-01-08T10:00:00Z");
+    add("chief", { [CHIEF_LABELS.role]: CHIEF_LABELS.chiefRole });
+    add("crew", { "firstmate.role": "crew" });
+
+    const state = await loadChiefState(api, config);
+    expect(state.workers.map((agent) => agent.id)).toEqual(["live"]);
+
+    (api.agents as unknown as { list: () => Promise<never> }).list = async () => {
+      throw new Error("daemon busy");
+    };
+    const failed = await loadChiefState(api, config);
+    expect(failed.workers).toEqual([]);
+    expect(failed.warnings).toContain("The worker agents could not be listed: daemon busy");
   });
 
   it("launches, prevents duplicate launches, degrades gracefully on bad board.json, asks, restarts, and releases", async () => {

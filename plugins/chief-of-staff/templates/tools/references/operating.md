@@ -15,7 +15,7 @@ Bring back one decision at a time when possible. Put deadlines and real conseque
 
 ## Handing out work
 
-When the person asks for several things at once, split them up. Check `list_agents` and `list_workspaces` so nobody already owns the task (and never touch agents carrying a `firstmate.role` label). For each piece of work, create a dedicated isolated git worktree workspace with `create_workspace` (`isolation: "worktree"`) on branch `cos/<id>` (never `fm/*`, `task/*`, or a primary checkout), then start a worker agent there with `create_agent` (`subscribe: true` so completion notifies this session) and `labels: {"chief-of-staff.role": "worker", "chief-of-staff.task": "<id>"}`.
+When the person asks for several things at once, split them up. Check `list_agents` and `list_workspaces` so nobody already owns the task (and never touch agents carrying a `firstmate.role` label). For each piece of work, create a dedicated isolated git worktree workspace with `create_workspace` (`isolation: "worktree"`) on branch `cos/<id>` (never `fm/*`, `task/*`, or a primary checkout), then start a worker agent there with `create_agent` (`subscribe: true` so completion notifies this session) and `labels: {"chief-of-staff.role": "worker", "chief-of-staff.task": "<id>"}`. Use the worker model and mode `AGENTS.md` names (`provider`, `settings.modeId`) unless the user asks for another model for that task.
 
 Tell every worker:
 - the goal and context it needs,
@@ -23,7 +23,7 @@ Tell every worker:
 - not to merge, push to default branches, or exceed the permissions in `delegation.md`,
 - to report back when done or blocked.
 
-Add each active worker to `working` in `board.json` with its workspace/agent location and next check time.
+Add each active worker to `working` in `board.json` with its `agentId`, `workspaceId` and next check time.
 
 When passing a decision from the board to a worker, include any helpful context. Confirm delivery and verify the outcome separately — queued, merged, and released are different states.
 
@@ -47,7 +47,7 @@ Use UTF-8 JSON with the seven lists below. Keep every `id` unique across all sev
 - `reminders`: follow-ups with a date, time, or trigger. Re-check every reminder on each pass.
 - `handled`: recent verified outcomes. Keep older history in `log.md`.
 
-Visible fields shown in the Paseo Decision Inbox: `id`, `priority` (`"high"`, `"medium"`, `"low"`), `title`, `note`, `since`, `due`, `pick`, `ask`, `link` (`http:`/`https:` without credentials), `linkLabel`, `options` (array of strings), `replies` (`[{ at, text, answer }]`), and `original` (`{ title, note, ask }`). Any other field stays hidden from the UI. Never store passwords, signed links, or private tokens anywhere in `board.json`.
+Visible fields shown in the Paseo Decision Inbox: `id`, `priority` (`"high"`, `"medium"`, `"low"`), `title`, `note`, `since`, `due`, `pick`, `ask`, `link` (`http:`/`https:` without credentials), `linkLabel`, `options` (array of strings), `replies` (`[{ at, text, answer }]`), `original` (`{ title, note, ask }`), `agentId`, `workspaceId` and `serverId`. Any other field stays hidden from the UI. Never store passwords, signed links, or private tokens anywhere in `board.json`.
 
 ```json
 {
@@ -74,6 +74,8 @@ Visible fields shown in the Paseo Decision Inbox: `id`, `priority` (`"high"`, `"
   "handled": []
 }
 ```
+
+Whenever an agent is working on an item, or did the work it reports, set `agentId` (the full Paseo agent ID) and `workspaceId` on that item in any list. The Decision Inbox then shows **Open in Paseo** at the top of it. Set `serverId` only when the agent is on another Paseo host.
 
 ## Processing answers
 

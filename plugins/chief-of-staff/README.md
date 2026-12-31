@@ -29,6 +29,8 @@ Requires Paseo `>=0.22.4` on both the daemon and app.
   - `/offload [task]` — turn a recurring task into a private playbook under `playbooks/`.
 - **Command Center**: `Open Chief of Staff`, `Chief of Staff: run check`, `Chief of Staff: realign rules`, `Chief of Staff: offload recurring task`, and `Chief of Staff settings`.
 - **Keyboard shortcuts (web Inbox)**: `j`/`k` or `↑`/`↓` navigate items, `1`–`3` send option choices, `4` focuses the custom answer box, `n` jumps to the next decision, `?` toggles help.
+- **Worker agents**: Settings → **Workers** picks the model and permission mode for delegated workers (written into `AGENTS.md`) and watch agents (a script's `provider:` / `mode:` comments win). Left open, the Chief of Staff chooses, and watch agents run on its model.
+- **Open in Paseo**: a board card with an agent or workspace (its `agentId` / `workspaceId`, a worker labelled with the card's ID, or one its note names) has a button at the top that opens it. A watch script that has started an agent has one too.
 - **Watches**: the Decision Inbox **Watches** tab lists scripts in the home's `watches/` folder. Each script runs on the crontab schedule in its header, with no model. An agent starts only when the script prints something new. The same output again, empty output, a non-zero exit, or a timeout does not start one. Pause, resume, and remove live on that tab. See `templates/watches/README.md`.
 
 ## Private home folder
@@ -57,7 +59,7 @@ By default the Chief of Staff owns `$PASEO_HOME/plugin-data/chief-of-staff/home`
 
 ## `board.json` compatibility & privacy
 
-The daemon validates `board.json` as a regular (non-symlink) UTF-8 JSON file with a `waiting` array, string `title` on every item, and unique non-empty string IDs across all seven lists. A file written before `watches` existed still loads: a missing list becomes empty. Only these fields are sent to the app: `id`, `priority`, `title`, `note`, `since`, `due`, `pick`, `ask`, `link`, `linkLabel`, `options`, `replies` (`at`, `text`, `answer`), and `original` (`title`, `note`, `ask`, only when `replies` is present).
+The daemon validates `board.json` as a regular (non-symlink) UTF-8 JSON file with a `waiting` array, string `title` on every item, and unique non-empty string IDs across all seven lists. A file written before `watches` existed still loads: a missing list becomes empty. Only these fields are sent to the app: `id`, `priority`, `title`, `note`, `since`, `due`, `pick`, `ask`, `link`, `linkLabel`, `options`, `agentId`, `workspaceId`, `serverId`, `replies` (`at`, `text`, `answer`), and `original` (`title`, `note`, `ask`, only when `replies` is present).
 
 Answers sent from the Decision Inbox verify the card still matches a replyable list (`waiting`, `review`, `working`, or `reminders`; never `routines`, `watches`, or `handled`), strip any duplicate `Board <id>: ` prefix, enforce `1..4000` characters with no control characters, and deliver `Board <id>: <answer>` with `activeTurnBehavior: "steer"`.
 

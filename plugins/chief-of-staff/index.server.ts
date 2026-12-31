@@ -45,7 +45,7 @@ import { startWatches } from "./server/watch-service";
 async function refreshCharter(): Promise<void> {
   const config = await readChiefConfig();
   const home = resolveHome(config);
-  if (await isHomeReady(home)) await prepareHome(home);
+  if (await isHomeReady(home)) await prepareHome(home, config);
 }
 
 function watchWarnings(watches: readonly WatchSummary[]): string[] {
@@ -71,7 +71,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(writeConfig, async (patch) => {
     const config = await updateChiefConfig(patch);
     const home = resolveHome(config);
-    if (await isHomeReady(home)) await prepareHome(home);
+    if (await isHomeReady(home)) await prepareHome(home, config);
     return { config, resolvedHome: home };
   });
 

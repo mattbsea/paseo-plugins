@@ -20,10 +20,28 @@ export const ChiefConfigSchema = z.object({
   chiefAgentId: z.string().default(""),
   chiefProvider: z.string().default(""),
   chiefModeId: z.string().default(""),
+  /** `provider/model` for delegated and watch-launched workers, or empty to leave it open. */
+  workerProvider: z.string().default(""),
+  /** Permission mode of `workerProvider`, or empty for its default. */
+  workerModeId: z.string().default(""),
   /** Watch scripts the user has paused, by file name. */
   pausedWatches: z.array(z.string()).default([]),
 });
 export type ChiefConfig = z.infer<typeof ChiefConfigSchema>;
+
+/**
+ * A settings save: only the keys being changed. Written out rather than `ChiefConfigSchema.partial()`,
+ * which in Zod 4 still fills every `.default(...)`, so saving one setting would blank the others.
+ * `pausedWatches` is absent on purpose: pausing has its own RPC.
+ */
+export const ChiefConfigPatchSchema = z.object({
+  home: z.string().optional(),
+  chiefAgentId: z.string().optional(),
+  chiefProvider: z.string().optional(),
+  chiefModeId: z.string().optional(),
+  workerProvider: z.string().optional(),
+  workerModeId: z.string().optional(),
+});
 
 export const ChiefCommandSchema = z.enum(["check", "setup", "realign", "offload"]);
 export type ChiefCommand = z.infer<typeof ChiefCommandSchema>;
@@ -62,6 +80,8 @@ export const ChiefStateSchema = z.object({
   setupNeeded: z.boolean(),
   agentTools: z.boolean().nullable(),
   chief: AgentSummarySchema.nullable(),
+  /** Live agents the Chief of Staff or a watch started. */
+  workers: z.array(AgentSummarySchema),
   chiefMissing: z.boolean(),
   chiefInHome: z.boolean(),
   charterOutdated: z.boolean(),
@@ -86,8 +106,7 @@ export const readConfig = defineRpc({
 
 export const writeConfig = defineRpc({
   name: "chief-of-staff.config.write",
-  // Pausing goes through its own RPC, so a settings save cannot clear it.
-  input: ChiefConfigSchema.omit({ pausedWatches: true }).partial(),
+  input: ChiefConfigPatchSchema,
   output: z.object({
     config: ChiefConfigSchema,
     resolvedHome: z.string(),

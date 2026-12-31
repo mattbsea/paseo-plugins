@@ -1,13 +1,14 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useRpc } from "@getpaseo/plugin/client";
+import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, Modal, useToast } from "@getpaseo/plugin/client/react-native";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Linking, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 
 import { answerBoardItem, canonicalBoardItemJson, type VisibleBoard, type VisibleBoardItem } from "../shared/board";
+import type { AgentSummary } from "../shared/chief";
 import type { SortOrder } from "../shared/settings";
 import type { WatchSummary } from "../shared/watches";
-import { errorText } from "./format";
+import { agentStatusLabel, agentStatusTone, errorText, modelLabel } from "./format";
 import {
   canReplyToItem,
   effectiveOptions,
@@ -19,6 +20,7 @@ import {
   normalizePriority,
   partitionBoard,
   priorityCounts,
+  resolvePaseoTarget,
   routineCounts,
   safeHttpUrl,
   sentForItem,
@@ -33,7 +35,7 @@ import {
 } from "./inbox-model";
 import { isSendKey, type WebKeyPressEvent } from "./keys";
 import { fontSizes, lineHeightFor } from "./type-scale";
-import { IconButton, MONOSPACE, Segmented } from "./ui";
+import { Chip, IconButton, MONOSPACE, Segmented } from "./ui";
 import { WatchScriptList } from "./watches";
 import { subscribeInboxShortcuts } from "./web";
 
@@ -83,6 +85,8 @@ export function InboxView({
   onToggleWatch,
   onRemoveWatch,
   onOpenWatch,
+  workers,
+  navigation,
   theme,
   compact,
   active,
@@ -98,6 +102,8 @@ export function InboxView({
   onToggleWatch: (name: string, enabled: boolean) => void;
   onRemoveWatch: (name: string) => void;
   onOpenWatch: (path: string) => void;
+  workers: readonly AgentSummary[];
+  navigation: PluginScreenProps["navigation"];
   theme: PluginTheme;
   compact: boolean;
   active: boolean;
@@ -402,6 +408,18 @@ export function InboxView({
       detailPane: { flex: 1, minWidth: 0, minHeight: 0, backgroundColor: colors.surface0 },
       detailContent: { padding: compact ? 14 : 20, gap: 12, paddingBottom: 40, maxWidth: 820 },
       detailTitle: { color: colors.foreground, fontSize: compact ? fonts.heading : fonts.display, fontWeight: "700" as const },
+      paseoBar: {
+        flexDirection: "row" as const,
+        flexWrap: "wrap" as const,
+        alignItems: "center" as const,
+        gap: 8,
+        padding: 8,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: colors.accent,
+        backgroundColor: colors.surface1,
+      },
+      paseoTitle: { flexShrink: 1, color: colors.foreground, fontSize: fonts.small },
       paragraph: { color: colors.foreground, fontSize: fonts.body, lineHeight: lineHeightFor(fonts.body) },
       sectionLabel: { color: colors.statusSuccess, fontSize: fonts.caption, fontWeight: "700" as const },
       pickBox: {
@@ -660,6 +678,7 @@ export function InboxView({
             theme={theme}
             now={tick}
             busyName={watchBusyName}
+            navigation={navigation}
             onToggle={onToggleWatch}
             onRemove={onRemoveWatch}
             onOpenScript={(name) => onOpenWatch(`watches/${name}`)}
@@ -704,6 +723,38 @@ export function InboxView({
     </View>
   );
 
+  function renderPaseoBar(item: VisibleBoardItem) {
+    if (navigation === undefined) return null;
+    const target = resolvePaseoTarget(item, workers);
+    if (target === null) return null;
+    const server = target.serverId === undefined ? {} : { serverId: target.serverId };
+    const agent = target.kind === "agent" ? target.agent : null;
+    return (
+      <View style={styles.paseoBar}>
+        <IconButton
+          icon="ExternalLink"
+          label="Open in Paseo"
+          showLabel
+          theme={theme}
+          onPress={() => {
+            if (target.kind === "agent") navigation.openAgent({ agentId: target.agentId, ...server });
+            else navigation.openWorkspace({ workspaceId: target.workspaceId, ...server });
+          }}
+        />
+        {agent === null ? null : (
+          <>
+            <Chip theme={theme} text={`${agentStatusLabel(agent)} · ${modelLabel(agent)}`} color={agentStatusTone(theme, agent)} />
+            {agent.title === null ? null : (
+              <Text style={styles.paseoTitle} numberOfLines={1}>
+                {agent.title}
+              </Text>
+            )}
+          </>
+        )}
+      </View>
+    );
+  }
+
   function renderDetail(entry: InboxEntry) {
     const item = entry.item;
     const id = item.id ?? "";
@@ -734,6 +785,7 @@ export function InboxView({
           </View>
         )}
 
+        {renderPaseoBar(item)}
         {renderMeta(entry)}
         <Text style={styles.detailTitle}>{item.title}</Text>
 

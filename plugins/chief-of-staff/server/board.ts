@@ -33,6 +33,9 @@ const VISIBLE_ITEM_STRING_FIELDS = [
   "ask",
   "link",
   "linkLabel",
+  "agentId",
+  "workspaceId",
+  "serverId",
 ] as const;
 
 const VISIBLE_REPLY_FIELDS = ["at", "text", "answer"] as const;

@@ -15,10 +15,13 @@ import { ScrollView, Text } from "react-native";
 import { enableAgentTools, readConfig, releaseChief, writeConfig, type ChiefConfig } from "../shared/chief";
 import { POLL_SECONDS_OPTIONS, displaySettings } from "../shared/settings";
 import { agentStatusLabel, errorText, modelLabel } from "./format";
+import { useModeOptions, useModelOptions, withCurrent } from "./models";
+import { OptionPicker } from "./option-picker";
 import { CHIEF_STATE_QUERY_KEY, useChiefState } from "./screen";
 import { fontSizes, lineHeightFor } from "./type-scale";
 
 const CONFIG_QUERY_KEY = ["chief-of-staff", "config"] as const;
+const PROVIDER_DEFAULT = "";
 
 export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
   const read = useRpc(readConfig);
@@ -35,6 +38,24 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
   const current = config.data?.config ?? null;
   const [homeDraft, setHomeDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const models = useModelOptions();
+  const workerModes = useModeOptions(current?.workerProvider ?? "");
+  const workerModeOptions = useMemo(
+    () => [{ label: "Provider default", value: PROVIDER_DEFAULT }, ...workerModes],
+    [workerModes],
+  );
+  const workerModelOptions = useMemo(
+    () => [
+      {
+        label: "Let the Chief of Staff choose",
+        value: "",
+        detail: "its own model, unless a task or watch specifies another",
+      },
+      ...withCurrent(models.options, current?.workerProvider ?? ""),
+    ],
+    [models.options, current?.workerProvider],
+  );
 
   const styles = useMemo(
     () => ({
@@ -135,6 +156,43 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
               apply({ home: homeDraft.trim() }, "Home directory saved.");
               setHomeDraft(null);
             }}
+          />
+        </SettingsSection>
+      </SettingsGroup>
+
+      <SettingsGroup title="Workers">
+        <SettingsSection
+          title="Workers"
+          info={
+            <Text style={styles.note}>
+              Used for watch agents, and written into AGENTS.md so the Chief of Staff gives delegated workers this model
+              and mode unless you ask otherwise for a task. A running Chief of Staff reads the change the next time it
+              rereads AGENTS.md.
+            </Text>
+          }
+        >
+          <OptionPicker
+            label="Model"
+            title="The workers' model"
+            value={current?.workerProvider ?? ""}
+            options={workerModelOptions}
+            searchPlaceholder={models.loading ? "Loading models…" : "Search models"}
+            disabled={busy || current === null}
+            onSelect={(value) => apply({ workerProvider: value, workerModeId: "" }, "The workers' model is saved.")}
+            theme={theme}
+            compact={layout.compact}
+          />
+          <SettingsSelect
+            label="Mode"
+            hint="The workers' permission mode. A mode that asks before each tool means more permission requests to answer."
+            value={
+              workerModeOptions.some((option) => option.value === current?.workerModeId)
+                ? (current?.workerModeId ?? PROVIDER_DEFAULT)
+                : PROVIDER_DEFAULT
+            }
+            options={workerModeOptions}
+            disabled={busy || current === null || current.workerProvider === ""}
+            onValueChange={(value) => apply({ workerModeId: value }, "The workers' mode is saved.")}
           />
         </SettingsSection>
       </SettingsGroup>

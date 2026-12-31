@@ -457,7 +457,9 @@ async function describeTaskWork(paseo: PaseoApi, tasksRoot: string, home: string
     ]);
     const worktrees = work.worktrees as Array<{ path: string; branch: string | null; unfinished: string[] }>;
     const branches = work.branches as Array<{ repo: string; branch: string; unlanded: number }>;
+    const unchecked = (work.missingClones ?? []) as string[];
     const lines = [
+      ...unchecked.map((repo) => `- ${repo}: named in your summary, but could not be checked`),
       ...worktrees.map(
         (entry) =>
           `- worktree ${entry.path} (${entry.branch ?? "detached HEAD"})${

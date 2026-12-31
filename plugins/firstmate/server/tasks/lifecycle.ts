@@ -144,7 +144,7 @@ async function fetchUnlanded(ctx: Context, home: string, work: TaskWork): Promis
     try {
       await runFmTasks(ctx.tasksRoot, ["--home", home, "repo", "fetch", repo]);
     } catch (error) {
-      // Not one of the clones, or offline: the check then answers from what is already here.
+      // No clone or registered local repository, or offline: the check then answers from what is already here.
       console.warn(`[firstmate] could not fetch ${repo} before closing task ${ctx.id}:`, error);
     }
   }

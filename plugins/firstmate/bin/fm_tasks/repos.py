@@ -76,6 +76,17 @@ class Home:
             raise NotFound(f"no clone of {name} at {path}")
         return path
 
+    def local_repository(self, name):
+        """The repository data/projects.md places `name` in, when its location is the path of one."""
+        location = (self.project(name) or {}).get("location")
+        if not location or not os.path.isabs(location) or not os.path.isdir(location):
+            return None
+        top = git(location, "rev-parse", "--show-toplevel", check=False)
+        # A folder that merely sits inside another repository is not that repository.
+        if top.returncode != 0 or os.path.realpath(top.stdout.strip()) != os.path.realpath(location):
+            return None
+        return os.path.realpath(location)
+
     def clones(self):
         """(name, path) of every clone under repos/."""
         self.require()
@@ -246,12 +257,20 @@ def add(home, name, source=None, mode=None, branch=None):
 
 
 def fetch(home, name):
+    """The clone under repos/, or without one the local repository data/projects.md names."""
+    local = None if os.path.lexists(home.clone_path(name)) else home.local_repository(name)
+    if local:
+        # Not ours: nothing is pruned from it, and no repos/ folder is made to lock it.
+        return _fetch(name, local)
     with home.repo_lock(name):
-        clone = home.require_clone(name)
-        if not has_origin(clone):
-            return {"name": name, "fetched": False, "reason": "no origin remote"}
-        git(clone, "fetch", "--prune", "origin")
-        return {"name": name, "fetched": True}
+        return _fetch(name, home.require_clone(name), "--prune")
+
+
+def _fetch(name, path, *options):
+    if not has_origin(path):
+        return {"name": name, "fetched": False, "reason": "no origin remote"}
+    git(path, "fetch", *options, "origin")
+    return {"name": name, "fetched": True}
 
 
 # Bundles and landing

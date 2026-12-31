@@ -334,6 +334,79 @@ class Tasks(Case):
         self.assertEqual(closed["task"]["lifecycle"], "done")
         self.assertEqual(closed["removable"], [wt])
 
+    def registered_repo(self, identifier, name="outside"):
+        """A repository known only by its path in data/projects.md, after its task's worktree was removed."""
+        source = self.source_repo(f"{name}-source")
+        checkout = os.path.join(self.tmp, f"{name}-project")
+        self.git(self.tmp, "clone", "-q", source, checkout)
+        self.projects(f"- {name} [reviewed-PR] - {checkout} - registered")
+        branch = f"task/{identifier}"
+        worktree = os.path.join(self.tmp, f"{name}-worktree")
+        self.git(checkout, "worktree", "add", "-q", "-b", branch, worktree)
+        self.commit(worktree, "work.txt", "work\n", "work")
+        self.git(checkout, "worktree", "remove", worktree)
+        self.summary(identifier, "review", repos=f"{name}@{branch}")
+        return source, checkout, branch
+
+    def land(self, source, checkout, branch):
+        """Merge the branch on the remote; the checkout has not fetched it yet."""
+        self.git(checkout, "push", "-q", "origin", branch)
+        self.git(source, "merge", "-q", "--no-ff", "-m", "merge", branch)
+
+    def test_a_registered_repository_without_a_clone_closes_once_landed(self):
+        identifier = self.open_task()
+        source, checkout, branch = self.registered_repo(identifier)
+        desk = os.path.join(self.tmp, "desk")
+        os.makedirs(desk)
+        named = ["--worktree", desk]
+        self.refused("task", "done", identifier, "--agents-idle", *named, containing="1 unlanded")
+        self.land(source, checkout, branch)
+        self.refused("task", "done", identifier, "--agents-idle", *named, containing="1 unlanded")
+        self.assertTrue(self.fm("repo", "fetch", "outside")["fetched"])
+        self.assertFalse(os.path.exists(os.path.join(self.home, "repos")))
+        closed = self.fm("task", "done", identifier, "--agents-idle", *named)
+        self.assertEqual(closed["task"]["lifecycle"], "done")
+
+    def test_a_registered_repository_still_guards_unlanded_work_and_its_worktrees(self):
+        identifier = self.open_task()
+        _, checkout, branch = self.registered_repo(identifier)
+        work = self.fm("task", "work", identifier)
+        self.assertEqual(work["missingClones"], [])
+        self.assertEqual(work["branches"], [{"repo": "outside", "branch": branch, "unlanded": 1}])
+        worktree = os.path.join(self.tmp, "again")
+        self.git(checkout, "worktree", "add", "-q", worktree, branch)
+        self.write(os.path.join(worktree, "new.txt"), "x")
+        self.refused("task", "done", identifier, "--agents-idle", containing="new.txt")
+        cancelled = self.fm("task", "cancel", identifier, "--agents-idle")
+        self.assertEqual([k["path"] for k in cancelled["kept"]], [worktree])
+        self.refused("task", "delete", identifier, containing="worktrees")
+
+    def test_another_checkout_of_a_registered_repository_is_not_hidden(self):
+        identifier = self.open_task()
+        source, checkout, branch = self.registered_repo(identifier)
+        self.land(source, checkout, branch)
+        self.fm("repo", "fetch", "outside")
+        other = os.path.join(self.tmp, "second", "outside")
+        self.git(self.tmp, "clone", "-q", source, other)
+        worktree = os.path.join(self.tmp, "second-worktree")
+        self.git(other, "worktree", "add", "-q", "-b", branch, worktree)
+        self.commit(worktree, "later.txt", "later\n", "later")
+        self.git(other, "worktree", "remove", worktree)
+        self.refused("task", "done", identifier, "--agents-idle", "--worktree", other, containing="1 unlanded")
+
+    def test_a_registered_repository_that_cannot_be_checked_blocks(self):
+        identifier = self.open_task()
+        _, checkout, branch = self.registered_repo(identifier)
+        self.git(checkout, "remote", "set-head", "origin", "--delete")
+        self.refused("task", "done", identifier, "--agents-idle", containing="could not be checked")
+        plain = os.path.join(checkout, "folder")
+        os.makedirs(plain)
+        for location in (plain, os.path.join(self.tmp, "gone"), "https://example.invalid/outside.git"):
+            with self.subTest(location=location):
+                self.projects(f"- outside [reviewed-PR] - {location} - registered")
+                self.refused("task", "done", identifier, "--agents-idle", containing="no clone to check")
+                self.fails(3, "repo", "fetch", "outside")
+
     def test_reopen_needs_a_channel_that_is_shown(self):
         self.fm("channel", "create", "Garden")
         identifier = self.open_task(channel="garden")

@@ -19,7 +19,8 @@
 import { useEffect, useState, type RefObject } from "react";
 import { Keyboard, LayoutAnimation, Platform, type KeyboardEvent, type View } from "react-native";
 
-export function useKeyboardOverlap(target: RefObject<View | null>): number {
+export function useKeyboardOverlap(target: RefObject<View | null>, options?: { animate?: boolean }): number {
+  const shouldAnimate = options?.animate ?? true;
   const [overlap, setOverlap] = useState(0);
 
   useEffect(() => {
@@ -28,10 +29,11 @@ export function useKeyboardOverlap(target: RefObject<View | null>): number {
 
     /** Moves with the keyboard on iOS, as its own views do; Android just snaps. */
     function animate(event: KeyboardEvent): void {
-      if (!ios || !(event.duration > 0)) return;
+      if (!shouldAnimate || !ios || !(event.duration > 0)) return;
+      if (typeof LayoutAnimation?.configureNext !== "function") return;
       LayoutAnimation.configureNext({
         duration: event.duration,
-        update: { duration: event.duration, type: LayoutAnimation.Types.keyboard },
+        update: { duration: event.duration, type: LayoutAnimation.Types?.keyboard ?? "keyboard" },
       });
     }
 
@@ -58,7 +60,7 @@ export function useKeyboardOverlap(target: RefObject<View | null>): number {
     return () => {
       for (const subscription of subscriptions) subscription.remove();
     };
-  }, [target]);
+  }, [target, shouldAnimate]);
 
   return overlap;
 }

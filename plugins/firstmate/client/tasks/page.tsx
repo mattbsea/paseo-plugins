@@ -14,8 +14,8 @@ import { openExternalUrl, useRpc, type PluginHostNavigationActions } from "@getp
 import { FlatList, Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/react-native";
 import { AgentChat } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useRef, useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 
 import {
   cancelTask,
@@ -355,11 +355,16 @@ export function TaskPage({
   const toast = useToast();
   const queryClient = useQueryClient();
   const pane = useRef<View>(null);
-  const keyboard = useKeyboardOverlap(pane);
+  const keyboard = useKeyboardOverlap(pane, { animate: false });
+  const keyboardOpen = keyboard > 0;
 
   const [pageWidth, setPageWidth] = useState(0);
   const [stepsExpanded, setStepsExpanded] = useState(!compact);
   const [overviewExpanded, setOverviewExpanded] = useState(!compact);
+
+  useEffect(() => {
+    if (keyboardOpen) setOverviewExpanded(false);
+  }, [keyboardOpen]);
   const [showBrief, setShowBrief] = useState(false);
   const [openFile, setOpenFile] = useState<TaskPreviewTarget | null>(null);
   const [modelModalOpen, setModelModalOpen] = useState(false);
@@ -400,6 +405,8 @@ export function TaskPage({
   const task = detail?.task ?? fallbackTask;
   const channel = task === null ? null : (channels.find((item) => item.slug === task.channel) ?? null);
   const twoColumn = !compact && pageWidth >= 660;
+  const overlayDetails = compact || Platform.OS !== "web";
+  const narrowChrome = compact || (pageWidth > 0 && pageWidth < 560);
 
   const styles = useMemo(() => {
     const { colors } = theme;
@@ -409,10 +416,10 @@ export function TaskPage({
         flexDirection: "row" as const,
         alignItems: "center" as const,
         flexWrap: "wrap" as const,
-        gap: 8,
-        paddingHorizontal: compact ? 14 : 24,
-        paddingTop: compact ? 10 : 14,
-        paddingBottom: 10,
+        gap: narrowChrome ? 6 : 8,
+        paddingHorizontal: narrowChrome ? 12 : 24,
+        paddingTop: narrowChrome ? 8 : 14,
+        paddingBottom: narrowChrome ? 8 : 10,
         borderBottomWidth: 1,
         borderBottomColor: colors.border,
         flexShrink: 0,
@@ -432,10 +439,10 @@ export function TaskPage({
       spacer: { flex: 1 },
       body: { padding: compact ? 14 : 24, gap: 12, maxWidth: 900, width: "100%" as const, alignSelf: "center" as const },
       embeddedTop: {
-        paddingHorizontal: compact ? 14 : 24,
-        paddingTop: compact ? 10 : 14,
-        paddingBottom: 10,
-        gap: 8,
+        paddingHorizontal: narrowChrome ? 12 : 24,
+        paddingTop: narrowChrome ? 8 : 14,
+        paddingBottom: narrowChrome ? 8 : 10,
+        gap: narrowChrome ? 6 : 8,
         borderBottomWidth: 1,
         borderBottomColor: colors.border,
         flexShrink: 0,
@@ -447,6 +454,27 @@ export function TaskPage({
         paddingTop: 6,
         paddingBottom: 6,
         gap: 10,
+      },
+      chatArea: {
+        flex: 1,
+        minHeight: 0,
+        position: "relative" as const,
+      },
+      detailsOverlay: {
+        position: "absolute" as const,
+        top: 0,
+        left: 0,
+        right: 0,
+        maxHeight: "78%" as const,
+        zIndex: 10,
+        backgroundColor: colors.surface0,
+        borderBottomWidth: 1,
+        borderBottomColor: colors.border,
+        paddingHorizontal: narrowChrome ? 12 : 24,
+        paddingBottom: 10,
+      },
+      detailsOverlayScroll: {
+        flexGrow: 0,
       },
       title: {
         color: colors.foreground,
@@ -572,7 +600,7 @@ export function TaskPage({
       muted: { color: colors.foregroundMuted, fontSize: FONT_SIZE.small, lineHeight: lineHeightFor(FONT_SIZE.small) },
       link: { color: colors.accent, fontSize: FONT_SIZE.caption, fontWeight: "500" as const },
     };
-  }, [theme, compact]);
+  }, [theme, compact, narrowChrome]);
 
   if (task === null) {
     return (
@@ -1269,7 +1297,7 @@ export function TaskPage({
   return (
     <View
       ref={pane}
-      style={[styles.root, canEmbedChat ? { paddingBottom: keyboard } : null]}
+      style={styles.root}
       onLayout={(event) => setPageWidth(event.nativeEvent.layout.width)}
     >
       <View style={styles.header}>
@@ -1360,7 +1388,7 @@ export function TaskPage({
             {detailQuery.error !== null ? <Banner theme={theme} tone="danger" text={errorText(detailQuery.error)} /> : null}
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
               <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                <Text style={styles.titleCompact} numberOfLines={2}>
+                <Text style={styles.titleCompact} numberOfLines={keyboardOpen ? 1 : 2}>
                   {task.title}
                 </Text>
                 <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
@@ -1382,18 +1410,40 @@ export function TaskPage({
                 onPress={() => setOverviewExpanded((current) => !current)}
               />
             </View>
-            {noticeCard}
-            {movingCard}
-            {calloutCard}
-            {stalledCard}
-            {overviewExpanded ? (
+            {noticeCard !== null || movingCard !== null || calloutCard !== null || stalledCard !== null ? (
+              <ScrollView
+                style={{ maxHeight: compact ? 120 : 160, flexGrow: 0 }}
+                contentContainerStyle={{ gap: 8 }}
+                keyboardShouldPersistTaps="handled"
+              >
+                {noticeCard}
+                {movingCard}
+                {calloutCard}
+                {stalledCard}
+              </ScrollView>
+            ) : null}
+            {!overlayDetails && overviewExpanded ? (
               <ScrollView style={styles.embeddedDetailsScroll} contentContainerStyle={styles.embeddedDetailsBody}>
                 {detailsCards}
               </ScrollView>
             ) : null}
           </View>
-          <View style={{ flex: 1, minHeight: 0 }}>
+          <View style={styles.chatArea}>
             <AgentChat agentId={task.agentId!} testID="firstmate-task-chat" />
+            {overlayDetails && overviewExpanded ? (
+              <View
+                testID="firstmate-task-details-overlay"
+                style={styles.detailsOverlay}
+              >
+                <ScrollView
+                  style={styles.detailsOverlayScroll}
+                  contentContainerStyle={styles.embeddedDetailsBody}
+                  keyboardShouldPersistTaps="handled"
+                >
+                  {detailsCards}
+                </ScrollView>
+              </View>
+            ) : null}
           </View>
         </>
       ) : (

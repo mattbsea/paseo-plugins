@@ -9,6 +9,10 @@ read before you move.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Tasks list shows every open task under its channel** (Paseo 0.22+). **Needs you** and **To review** stay in their sections at the top, and those same rows also appear under the channel heading, in that order ahead of working, waiting, paused, and queued. A channel whose only open task is in one of those sections no longer shows a count and an empty body. All channels, one channel, and search use the same list.
+
 ### Added
 
 - **Channel names are clickable** in Tasks (Paseo 0.22+): the channel on the task page, a channel section's heading, and the channel label on a **Needs you** or **To review** row filter the list to that channel. From the task page this closes the task and returns to the list, on wide and compact layouts.

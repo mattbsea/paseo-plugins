@@ -183,7 +183,7 @@ describe("Tasks pure formatting and grouping", () => {
     expect(previewChannelSlug("!!!")).toBe("");
   });
 
-  it("hoists Needs you and To review without repeating them in channels while keeping open counts", () => {
+  it("hoists Needs you and To review and repeats them under their channel in that order while keeping open counts", () => {
     const channels = [
       channel("general", "General"),
       channel("garden", "Garden", { icon: "sprout", purpose: "Raised beds." }),
@@ -206,8 +206,33 @@ describe("Tasks pure formatting and grouping", () => {
     expect(grouped.needsYou.map((t) => t.id)).toEqual(["t-q"]);
     expect(grouped.toReview.map((t) => t.id)).toEqual(["t-r"]);
     expect(grouped.channelGroups[0]?.openCount).toBe(6);
-    expect(grouped.channelGroups[0]?.visibleTasks.map((t) => t.id)).toEqual(["t-w", "t-wait", "t-p", "t-que"]);
+    expect(grouped.channelGroups[0]?.visibleTasks.map((t) => t.id)).toEqual([
+      "t-q",
+      "t-r",
+      "t-w",
+      "t-wait",
+      "t-p",
+      "t-que",
+    ]);
     expect(grouped.channelGroups[0]?.doneTasks.map((t) => t.id)).toEqual(["t-d"]);
+
+    const oneChannel = groupTasksList({ channels, tasks, channelFilter: "garden", searchQuery: "" });
+    expect(oneChannel.needsYou.map((t) => t.id)).toEqual(["t-q"]);
+    expect(oneChannel.toReview.map((t) => t.id)).toEqual(["t-r"]);
+    expect(oneChannel.channelGroups[0]?.visibleTasks.map((t) => t.id)).toEqual([
+      "t-q",
+      "t-r",
+      "t-w",
+      "t-wait",
+      "t-p",
+      "t-que",
+    ]);
+
+    const searched = groupTasksList({ channels, tasks, channelFilter: "garden", searchQuery: "plan" });
+    expect(searched.needsYou.map((t) => t.id)).toEqual(["t-q"]);
+    expect(searched.toReview).toEqual([]);
+    expect(searched.channelGroups[0]?.openCount).toBe(1);
+    expect(searched.channelGroups[0]?.visibleTasks.map((t) => t.id)).toEqual(["t-q"]);
 
     const filtered = groupTasksList({ channels, tasks, channelFilter: "garden", searchQuery: "seed" });
     expect(filtered.selectedChannel?.purpose).toBe("Raised beds.");

@@ -127,6 +127,22 @@ def create(store, channel, title, brief, created_from="screen", later=False, lim
     return {"task": task, "folder": folder}
 
 
+def rename(store, identifier, title):
+    title = one_line(title, "title")
+    with store.lock():
+        store.refuse_if_moving(identifier)
+        folder, task = store.load_task(identifier)
+        if task["lifecycle"] == "moving":
+            raise Refused(f"task {identifier} is being moved")
+        previous = task["title"]
+        changed = previous != title
+        if changed:
+            task["title"] = title
+            store.write_task(folder, task)
+            records.append_activity(folder, "title", {"from": previous, "to": title})
+    return {"task": task, "folder": folder, "changed": changed}
+
+
 def _transition(store, identifier, allowed, verb, change, event=None):
     """One lifecycle step under the lock: check where the task is, change it, record it."""
     with store.lock():

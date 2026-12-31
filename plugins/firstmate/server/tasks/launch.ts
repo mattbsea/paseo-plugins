@@ -33,6 +33,9 @@ import {
   resolveTaskLaunchModel,
   type TaskModelOverride,
 } from "./model";
+import { cleanTitleText, deriveTaskTitle, needsTitleSummarization } from "./title";
+
+export { deriveTaskTitle };
 
 export const TASKS_PROJECT_NAME = "FirstMate Tasks";
 export const INITIAL_PROMPT_ID_PREFIX = "firstmate-task-initial-";
@@ -40,7 +43,6 @@ export const ACTION_PROMPT_ID_PREFIX = "firstmate-task-action-";
 /** What the plugin says on Pause, Resume and Done; never recorded as the captain's words. */
 export const LIFECYCLE_PROMPT_ID_PREFIX = "firstmate-task-lifecycle-";
 
-const MAX_TITLE_CHARS = 140;
 const MAX_BRIEFING_FILE_CHARS = 20_000;
 const WORKSPACE_PAGE_SIZE = 200;
 
@@ -162,6 +164,19 @@ export interface LaunchHooks {
   inspectArchive?: (workspaceIds: readonly string[]) => Promise<ArchiveInspection[]>;
   /** How long Done waits for the task agent's final summary before interrupting it. */
   finalTurnTimeoutMs?: number;
+  /** Fired asynchronously after creating a task without an explicit title when the brief needs summarization. */
+  onTaskCreatedForTitle?: (input: {
+    paseo: PaseoApi;
+    readConfig: () => Promise<FirstmateConfig>;
+    tasksRoot: string;
+    taskId: string;
+    brief: string;
+    provisionalTitle: string;
+  }) => void;
+  /** Renames a live Paseo agent; defaults to `update_agent_request` over daemon IPC. */
+  setAgentTitle?: (agentId: string, title: string) => Promise<void>;
+  /** Hard-deletes an ephemeral Paseo agent; defaults to `delete_agent_request` with archive fallback. */
+  deleteAgent?: (paseo: PaseoApi, agentId: string) => Promise<void>;
 }
 
 export interface ArchiveInspection {
@@ -172,18 +187,6 @@ export interface ArchiveInspection {
 
 function cleanSingleLine(text: string): string {
   return text.replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
-}
-
-export function deriveTaskTitle(brief: string, explicitTitle?: string): string {
-  const chosen = explicitTitle !== undefined ? cleanSingleLine(explicitTitle) : "";
-  if (chosen !== "") return chosen.slice(0, MAX_TITLE_CHARS).trim();
-  const firstLine = brief
-    .replace(/\r\n?/g, "\n")
-    .split("\n")
-    .map((line) => line.replace(/^\s*(?:#+|>|[-*])\s+/, "").trim())
-    .find((line) => line !== "");
-  const title = cleanSingleLine(firstLine ?? "New task");
-  return title === "" ? "New task" : title.slice(0, MAX_TITLE_CHARS).trim();
 }
 
 export function truncateError(error: unknown): string {
@@ -717,6 +720,7 @@ export async function createTaskAndLaunch(
 ): Promise<TaskListItem> {
   const brief = input.brief.trim();
   if (brief === "") throw new Error("Write what the task should do first.");
+  const hasExplicitTitle = input.title !== undefined && cleanTitleText(input.title) !== "";
   const title = deriveTaskTitle(brief, input.title);
   const collectRuntime = hooks.collectRuntime ?? (async () => ({}));
 
@@ -786,6 +790,16 @@ export async function createTaskAndLaunch(
     return launchStartingTaskUnlocked(paseo, readConfig, tasksRoot, created.id, hooks);
   });
   await refreshIndexBestEffort(paseo, tasksRoot, collectRuntime);
+  if (!hasExplicitTitle && needsTitleSummarization(brief)) {
+    hooks.onTaskCreatedForTitle?.({
+      paseo,
+      readConfig,
+      tasksRoot,
+      taskId: task.id,
+      brief,
+      provisionalTitle: title,
+    });
+  }
   return task;
 }
 

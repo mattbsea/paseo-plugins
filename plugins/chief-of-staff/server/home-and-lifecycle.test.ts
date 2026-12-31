@@ -5,9 +5,9 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ChiefConfigSchema } from "../shared/chief";
+import { CHIEF_LABELS, ChiefConfigSchema } from "../shared/chief";
 import { assessCharter, fingerprint } from "./charter-file";
-import { askChief, launchChief, releaseChief, restartChief } from "./chief";
+import { adoptChief, askChief, isReservedAgent, launchChief, listCandidates, releaseChief, restartChief } from "./chief";
 import { readChiefConfig, resolveHome, updateChiefConfig } from "./config";
 import { FileChangedError, listDirectory, readTextFile, resolveInHome, writeTextFile } from "./files";
 import { isSetupNeeded, prepareHome, readSetupNeeded } from "./home";
@@ -73,6 +73,11 @@ describe("templates parity and home preparation", () => {
     expect(await readSetupNeeded(home)).toBe(true);
     expect(profile).toContain("## Outcomes and exclusions");
     expect(profile).toContain("## Board and reply format");
+    expect(readFileSync(join(home, "AGENTS.md"), "utf8")).toContain("firstmate.role");
+    expect(readFileSync(join(home, "AGENTS.md"), "utf8")).toContain("cos/<id>");
+    expect(readFileSync(join(home, "tools", "references", "operating.md"), "utf8")).toContain("firstmate.role");
+    expect(readFileSync(join(home, "tools", "references", "operating.md"), "utf8")).toContain("cos/<id>");
+    expect(readFileSync(join(home, "delegation.md"), "utf8")).toContain("firstmate.role=*");
 
     const custom = {
       "profile.md": "# Chief of staff\n## Outcomes and exclusions\nShip v2 cleanly.\n",
@@ -278,5 +283,54 @@ describe("config, state resilience, and lifecycle serialization", () => {
 
     const released = await releaseChief();
     expect(released.chiefAgentId).toBe("");
+  });
+
+  it("filters FirstMate and worker agents from candidates and refuses adopting them", async () => {
+    const config = await readChiefConfig();
+    const home = resolveHome(config);
+    const { api, agents } = makeFakePaseo(home);
+
+    const addAgent = (id: string, labels: Record<string, string>) => {
+      agents.set(id, {
+        id,
+        workspaceId: "ws-x",
+        title: id,
+        provider: "anthropic",
+        model: "claude-sonnet-4",
+        status: "idle",
+        cwd: "/tmp/other",
+        currentModeId: null,
+        thinkingOptionId: null,
+        pendingPermissions: [],
+        requiresAttention: false,
+        attentionReason: null,
+        lastError: null,
+        updatedAt: "2027-01-08T09:00:00Z",
+        archivedAt: null,
+        labels,
+      } as unknown as PaseoAgent);
+    };
+
+    addAgent("fm-mate", { "firstmate.role": "mate" });
+    addAgent("fm-crew", { "firstmate.role": "crew" });
+    addAgent("fm-task", { "firstmate.role": "task" });
+    addAgent("fm-task-crew", { "firstmate.role": "task-crew" });
+    addAgent("cos-worker", { [CHIEF_LABELS.role]: CHIEF_LABELS.workerRole, [CHIEF_LABELS.task]: "t1" });
+    addAgent("cos-chief", { [CHIEF_LABELS.role]: CHIEF_LABELS.chiefRole });
+    addAgent("plain-agent", {});
+
+    expect(isReservedAgent({ labels: { "firstmate.role": "mate" } })).toBe(true);
+    expect(isReservedAgent({ labels: { [CHIEF_LABELS.role]: CHIEF_LABELS.workerRole } })).toBe(true);
+    expect(isReservedAgent({ labels: { [CHIEF_LABELS.role]: CHIEF_LABELS.chiefRole } })).toBe(false);
+    expect(isReservedAgent({ labels: {} })).toBe(false);
+
+    const candidates = await listCandidates(api);
+    expect(candidates.agents.map((a) => a.id).sort()).toEqual(["cos-chief", "plain-agent"]);
+
+    for (const reservedId of ["fm-mate", "fm-crew", "fm-task", "fm-task-crew", "cos-worker"]) {
+      await expect(adoptChief(api, reservedId)).rejects.toThrow(
+        "Cannot adopt a FirstMate agent or a delegated Chief of Staff worker; launch a dedicated Chief of Staff instead.",
+      );
+    }
   });
 });

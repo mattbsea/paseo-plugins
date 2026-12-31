@@ -44,6 +44,15 @@ By default the Chief of Staff owns `$PASEO_HOME/plugin-data/chief-of-staff/home`
 | `playbooks/` | Private playbooks created with `/offload` |
 | `tools/` | Synced Paseo-adapted `SETUP.md`, `references/operating.md`, `skills/realign/SKILL.md`, and `skills/offload/SKILL.md` |
 
+## Running alongside FirstMate
+
+`chief-of-staff` and `firstmate` are safe to run in parallel on the same Paseo daemon:
+
+- **Isolated storage:** State and home files live under `$PASEO_HOME/plugin-data/chief-of-staff/`, completely separate from `$PASEO_HOME/plugin-data/firstmate/`.
+- **No global lifecycle hooks:** `chief-of-staff` registers no `server.addHook(...)` interceptors, so it never alters or blocks FirstMate workspace, worktree, or agent operations.
+- **Label & adoption isolation:** `listCandidates` hides and `adoptChief` refuses any agent carrying a `firstmate.role` label (`mate`, `crew`, `task`, `task-crew`) or `chief-of-staff.role=worker`. The seeded `AGENTS.md`, `tools/SETUP.md`, `tools/references/operating.md`, and `delegation.md` instruct the Chief of Staff never to prompt, interrupt, archive, or answer permissions for `firstmate.role` agents or write inside `plugin-data/firstmate/` or FirstMate worktrees.
+- **Worktree branch isolation:** Delegated Chief of Staff workers run in isolated git worktrees (`isolation: "worktree"`) on branch prefix `cos/<id>` (never `fm/*`, `task/*`, or a primary checkout) with labels `{"chief-of-staff.role": "worker", "chief-of-staff.task": "<id>"}`.
+
 ## `board.json` compatibility & privacy
 
 The daemon validates `board.json` as a regular (non-symlink) UTF-8 JSON file with a `waiting` array, string `title` on every item, and unique non-empty string IDs across all six lists. Only these fields are sent to the app: `id`, `priority`, `title`, `note`, `since`, `due`, `pick`, `ask`, `link`, `linkLabel`, `options`, `replies` (`at`, `text`, `answer`), and `original` (`title`, `note`, `ask`, only when `replies` is present).

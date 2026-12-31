@@ -9,6 +9,8 @@ import { VisibleBoardSchema } from "./board";
 export const CHIEF_LABELS = {
   role: "chief-of-staff.role",
   chiefRole: "chief",
+  workerRole: "worker",
+  task: "chief-of-staff.task",
 } as const;
 
 export const ChiefConfigSchema = z.object({

@@ -16,6 +16,14 @@ export const CHIEF_TITLE = "Chief of Staff";
 
 const NO_CHIEF = "There is no Chief of Staff yet. Open Chief of Staff and launch one.";
 const MID_TURN = "The Chief of Staff is in the middle of a turn.";
+const RESERVED_AGENT_ERROR =
+  "Cannot adopt a FirstMate agent or a delegated Chief of Staff worker; launch a dedicated Chief of Staff instead.";
+
+export function isReservedAgent(agent: { labels: Readonly<Record<string, string>> }): boolean {
+  const firstmateRole = (agent.labels["firstmate.role"] ?? "").trim();
+  if (firstmateRole !== "") return true;
+  return agent.labels[CHIEF_LABELS.role] === CHIEF_LABELS.workerRole;
+}
 
 interface ChiefSetup {
   provider: string;
@@ -109,8 +117,12 @@ async function startChief(
 
 export async function adoptChief(paseo: PaseoApi, agentId: string): Promise<ChiefConfig> {
   return oneAtATime(async () => {
-    if ((await fetchLiveAgent(paseo, agentId)) === null) {
+    const live = await fetchLiveAgent(paseo, agentId);
+    if (live === null) {
       throw new Error(`Paseo has no live agent ${agentId}.`);
+    }
+    if (isReservedAgent(live)) {
+      throw new Error(RESERVED_AGENT_ERROR);
     }
     const config = await readChiefConfig();
     const current = await resolveChief(paseo, config);
@@ -131,6 +143,7 @@ export async function releaseChief(): Promise<ChiefConfig> {
 export async function listCandidates(paseo: PaseoApi): Promise<{ home: string; agents: AgentSummary[] }> {
   const home = resolveHome(await readChiefConfig());
   const agents = (await listAgents(paseo))
+    .filter((agent) => !isReservedAgent(agent))
     .map(summarizeAgent)
     .sort((a, b) => {
       const inHome = Number(b.cwd === home) - Number(a.cwd === home);

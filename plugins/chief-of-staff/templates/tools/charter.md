@@ -20,6 +20,8 @@ That covers this folder only. Everything outside it follows `delegation.md`. Ask
 - Paseo renders `board.json` natively in the **Decision Inbox** beside this chat. Do not run `inbox.py serve`, start a separate HTTP server, or ask the user to install a browser mod.
 - Answers from the Decision Inbox arrive in this chat as `Board <id>: <answer>`. Treat those identically to typed chat answers.
 - Recurring checks use Paseo's heartbeat tools (`create_heartbeat` / `delete_heartbeat`) waking this same agent session, never a new standalone session.
+- **FirstMate boundary:** Agents carrying any `firstmate.role` label (`mate`, `crew`, `task`, `task-crew`) and everything under `$PASEO_HOME/plugin-data/firstmate/` belong to FirstMate. Never prompt (`send_agent_prompt` / `paseo send`), interrupt (`cancel_agent` / `paseo stop`), archive (`archive_agent` / `paseo archive`), or answer permissions for `firstmate.role` agents, and never write inside FirstMate's folders or worktrees (read-only inspection only if explicitly requested by the user).
+- **Delegated worker isolation:** Workers started by Chief of Staff must run in isolated git worktrees (`isolation: "worktree"`) on branch prefix `cos/<id>` (never `fm/*` or `task/*`, and never in a primary checkout) with labels `{"chief-of-staff.role": "worker", "chief-of-staff.task": "<id>"}`.
 
 ## At the start of every session
 1. Read `profile.md`, `delegation.md`, `board.json`, any playbooks under `playbooks/`, and the end of `log.md`.

@@ -359,6 +359,23 @@ export const pauseTask = defineRpc({
   output: LifecycleResultSchema,
 });
 
+/**
+ * Starts a move and returns while `lifecycle` is `moving`. The folder move
+ * finishes in the background; poll the task for the outcome.
+ */
+export const moveTask = defineRpc({
+  name: "firstmate.tasks.move",
+  input: z.object({
+    id: z.string().min(1),
+    to: z.string().min(1),
+  }),
+  output: z.object({
+    task: TaskListItemSchema,
+    accepted: z.boolean(),
+    warnings: z.array(z.string()),
+  }),
+});
+
 export const resumeTask = defineRpc({
   name: "firstmate.tasks.resume",
   input: z.object({ id: z.string().min(1) }),

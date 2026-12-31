@@ -230,7 +230,13 @@ export async function isAuthorizedRequester(
 
 function summarizeResult(action: string, result: Record<string, unknown>): string {
   if (result.ok !== true) {
-    return `Refused: ${typeof result.error === "string" ? singleLine(result.error) : "unknown error"}`;
+    const reason = typeof result.error === "string" ? singleLine(result.error) : "unknown error";
+    const unjudged =
+      action === "move-task" && Array.isArray(result.unjudged)
+        ? result.unjudged.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+        : [];
+    if (unjudged.length > 0) return `Refused: ${reason} Could not judge: ${unjudged.map((item) => singleLine(item)).join("; ")}.`;
+    return `Refused: ${reason}`;
   }
   switch (action) {
     case "create-channel":
@@ -255,8 +261,15 @@ function summarizeResult(action: string, result: Record<string, unknown>): strin
       }
       return "Task created.";
     }
-    case "move-task":
-      return "Task moved.";
+    case "move-task": {
+      const destination = typeof result.to === "string" && result.to !== "" ? ` to #${result.to}` : "";
+      const unjudged = Array.isArray(result.unjudged)
+        ? result.unjudged.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+        : [];
+      const base = `Task moved${destination}.`;
+      if (unjudged.length === 0) return base;
+      return `${base} Could not judge: ${unjudged.map((item) => singleLine(item)).join("; ")}.`;
+    }
     case "add-repo":
       return `Forwarded repository request for \`${typeof result.name === "string" ? result.name : ""}\` to the first mate.`;
     default:

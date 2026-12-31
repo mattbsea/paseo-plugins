@@ -727,16 +727,16 @@ describe("TasksScreen", () => {
       return tree;
     }
 
-    const HEADER = ["Start", "Pause", "Resume", "Done", "Reopen"];
+    const HEADER = ["Start", "Move to…", "Pause", "Resume", "Done", "Reopen"];
     const MENU = ["Change model", "Restart agent", "Cancel task", "Delete task"];
 
     it("offers the buttons that fit each lifecycle, wide and compact", () => {
       const expected = {
-        queued: { header: ["Start"], menu: ["Change model", "Cancel task"] },
-        open: { header: ["Pause", "Done"], menu: ["Change model", "Restart agent", "Cancel task"] },
-        paused: { header: ["Resume", "Done"], menu: ["Change model", "Restart agent", "Cancel task"] },
-        done: { header: ["Reopen"], menu: ["Delete task"] },
-        cancelled: { header: ["Reopen"], menu: ["Delete task"] },
+        queued: { header: ["Start", "Move to…"], menu: ["Change model", "Cancel task"] },
+        open: { header: ["Move to…", "Pause", "Done"], menu: ["Change model", "Restart agent", "Cancel task"] },
+        paused: { header: ["Move to…", "Resume", "Done"], menu: ["Change model", "Restart agent", "Cancel task"] },
+        done: { header: ["Move to…", "Reopen"], menu: ["Delete task"] },
+        cancelled: { header: ["Move to…", "Reopen"], menu: ["Delete task"] },
       } as const;
       for (const compact of [false, true]) {
         for (const [lifecycle, want] of Object.entries(expected)) {
@@ -753,6 +753,46 @@ describe("TasksScreen", () => {
           act(() => tree.unmount());
         }
       }
+    });
+
+    it("hides the composer and the action buttons while a task is moving", () => {
+      const current = task("t-mv", "garden", "A task", {
+        lifecycle: "moving",
+        state: "waiting",
+        detail: "Moving to #general",
+        agentId: "agent-live",
+      });
+      const tree = renderTaskPage(current);
+      expect(tree.root.findAllByType("AgentChat" as never)).toHaveLength(0);
+      expect(button(tree, "Move to…")).toBeUndefined();
+      expect(button(tree, "Task actions")).toBeUndefined();
+      expect(button(tree, "Pause")).toBeUndefined();
+      expect(button(tree, "Done")).toBeUndefined();
+      expect(button(tree, "Try again")).toBeUndefined();
+      const text = collectText(tree.toJSON());
+      expect(text).toContain("Moving");
+      expect(text).toContain("buttons stay off");
+      expect(text).toContain("Moving to #general");
+    });
+
+    it("asks which channel, then starts the move", async () => {
+      const current = task("t-m", "garden", "A task");
+      mockState.replies["firstmate.tasks.move"] = {
+        task: { ...current, lifecycle: "moving", detail: "Moving to #general" },
+        accepted: true,
+        warnings: [],
+      };
+      const tree = renderTaskPage(current);
+      act(() => {
+        button(tree, "Move to…")!.props.onPress();
+      });
+      act(() => {
+        button(tree, "Move to General")!.props.onPress();
+      });
+      await act(async () => {
+        button(tree, "Move")!.props.onPress();
+      });
+      expect(mockState.calls).toEqual([["firstmate.tasks.move", { id: "t-m", to: "general" }]]);
     });
 
     it("asks before Cancel, and lists what Cancel kept", async () => {

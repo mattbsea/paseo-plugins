@@ -15,6 +15,11 @@ read before you move.
   - Adds **Workers on other machines** rules in `templates/data/task-charter.md` (only when named by the captain, `list_hosts` lookup, refusing `local-only` repositories on remote hosts, checking the remote clone via `list_workspaces`, recording `serverId`/`machine` frontmatter in `workers/<name>/brief.md`, passing `serverId` on remote agent/workspace calls, and saving the final message to `report.md`).
   - Adds `server/tasks/remote.ts` (`RemoteHosts`) to discover connected hosts' `task-crew` workers with short timeouts, TTL caching, `dispose()` cleanup, and `paseo.parent-server-id` isolation; guards `server/tasks/repo-files.ts` against remote worktree paths that do not exist locally.
   - Adds `offline` runtime state in `bin/fm_tasks/records.py`, surfacing `"Waiting: <machine> offline"` on the Tasks list, task page header, and **Workers** card (with `"on <host>"` chip and `serverId`-aware **Open in Paseo**) without failing when a host is unreachable.
+- **Task lifecycle** (Paseo 0.22+): **Pause**, **Resume**, **Done**, **Reopen** on the task page's header, and **Restart agent**, **Cancel task** and **Delete task** behind **⋯** (where **Change model** and **Open in Paseo** now are).
+  - **Done** is refused while any of the task's worktrees has uncommitted changes, any branch has unlanded commits, a worker is still working, or Paseo's own archive check warns, and lists all of it with nothing archived. Nothing is ever forced.
+  - **Cancel** removes clean worktrees, keeps every branch, and keeps and lists dirty worktrees.
+  - **Reopen** and **Restart agent** start a new agent briefed from the request, the last summary and the task's worktrees and branches.
+  - Closing a task archives its agent and workers and removes its desk; **Delete** moves the folder to `tasks/.trash/` once no worker or worktree remains.
 - **Suggestions, recurring tasks and Scheduled on the Tasks list** (Paseo 0.22+):
   - **Suggested** shows the board's suggestions with **Start** (a task in the viewed channel, else General,
     then the suggestion is taken off) and **Dismiss**.

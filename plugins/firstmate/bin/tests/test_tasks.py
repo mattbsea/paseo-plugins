@@ -225,6 +225,82 @@ class Tasks(Case):
         self.assertTrue(os.path.isfile(os.path.join(trashed, "brief.md")))
         self.fails(3, "task", "show", identifier)
 
+    def test_resume_queues_at_the_limit_and_starts_again_for_a_new_agent(self):
+        first = self.open_task("first")
+        other = self.open_task("other")
+        self.fm("task", "pause", first)
+        busy = os.path.join(self.tmp, "runtime.json")
+        self.write(busy, json.dumps({other: {"agent": "running"}, first: {"agent": "running"}}))
+        limit = ["--limit", "1", "--runtime", busy]
+        self.assertEqual(self.fm("task", "resume", first, *limit)["task"]["lifecycle"], "queued")
+        self.write(busy, json.dumps({first: {"agent": "running"}}))
+        self.assertEqual(self.fm("task", "start", first, *limit)["task"]["lifecycle"], "starting")
+        self.fm("task", "opened", first)
+        self.fm("task", "pause", first)
+        self.assertEqual(self.fm("task", "resume", first, *limit)["task"]["lifecycle"], "open", "its own agent")
+        self.fm("task", "pause", first)
+        self.assertEqual(self.fm("task", "resume", first, "--relaunch")["task"]["lifecycle"], "starting")
+
+    def test_worktrees_outside_the_clones_are_checked_when_named(self):
+        identifier = self.open_task()
+        source = self.source_repo("elsewhere")
+        checkout = os.path.join(self.tmp, "checkout")
+        self.git(self.tmp, "clone", "-q", source, checkout)
+        outside = os.path.join(self.tmp, "outside")
+        self.git(checkout, "worktree", "add", "-q", "-b", f"task/{identifier}", outside)
+        self.assertEqual(self.fm("task", "work", identifier)["worktrees"], [], "not found unless named")
+        named = ["--worktree", outside, "--worktree", checkout, "--worktree", os.path.join(self.tmp, "gone")]
+        work = self.fm("task", "work", identifier, *named)
+        self.assertEqual([w["path"] for w in work["worktrees"]], [outside], "never a main checkout")
+        self.assertEqual(work["blocking"], [])
+        self.write(os.path.join(outside, "new.txt"), "x")
+        self.refused("task", "done", identifier, "--agents-idle", *named, containing="new.txt")
+        self.git(outside, "add", "new.txt")
+        self.git(outside, "commit", "-q", "-m", "work")
+        self.refused("task", "done", identifier, "--agents-idle", *named, containing="1 unlanded")
+        self.refused("task", "delete", identifier, *named)
+        self.write(os.path.join(outside, "more.txt"), "x")
+        cancelled = self.fm("task", "cancel", identifier, "--agents-idle", *named)
+        self.assertEqual((cancelled["removable"], [k["path"] for k in cancelled["kept"]]), ([], [outside]))
+        self.refused("task", "delete", identifier, *named, containing="worktrees")
+
+    def test_an_outside_worktree_whose_landing_cannot_be_told_blocks(self):
+        identifier = self.open_task()
+        source = self.source_repo("lonely")
+        outside = os.path.join(self.tmp, "outside")
+        self.git(source, "worktree", "add", "-q", "-b", "scratch", outside)
+        self.refused(
+            "task", "done", identifier, "--agents-idle", "--worktree", outside, containing="cannot tell"
+        )
+
+    def test_outside_worktree_named_in_summary_repos_closes_when_landed(self):
+        identifier = self.open_task()
+        source = self.source_repo("outside-src")
+        checkout = os.path.join(self.tmp, "outside")
+        self.git(self.tmp, "clone", "-q", source, checkout)
+        branch = f"task/{identifier}"
+        wt = os.path.join(self.tmp, "wt-outside")
+        self.git(checkout, "worktree", "add", "-q", "-b", branch, wt)
+        self.summary(identifier, "review", repos=f"outside@{branch}")
+        named = ["--worktree", wt]
+
+        self.write(os.path.join(wt, "ext.txt"), "hello\n")
+        self.git(wt, "add", "ext.txt")
+        self.git(wt, "commit", "-q", "-m", "ext work")
+        work = self.fm("task", "work", identifier, *named)
+        self.assertEqual(work["missingClones"], [])
+        self.refused("task", "done", identifier, "--agents-idle", *named, containing="1 unlanded")
+
+        # Merge the branch into the remote and fetch in the outside checkout.
+        # The source still has main checked out, so it must accept that update.
+        self.git(source, "config", "receive.denyCurrentBranch", "ignore")
+        self.git(checkout, "merge", "-q", "--no-ff", "-m", "merge ext", branch)
+        self.git(checkout, "push", "-q", "origin", "main")
+        self.git(checkout, "fetch", "-q", "origin")
+        closed = self.fm("task", "done", identifier, "--agents-idle", *named)
+        self.assertEqual(closed["task"]["lifecycle"], "done")
+        self.assertEqual(closed["removable"], [wt])
+
     def test_reopen_needs_a_channel_that_is_shown(self):
         self.fm("channel", "create", "Garden")
         identifier = self.open_task(channel="garden")

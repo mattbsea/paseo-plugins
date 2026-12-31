@@ -16,15 +16,21 @@ import {
   BrokenTaskSchema,
   ChannelSchema,
   TaskListItemSchema,
+  cancelTask as cancelTaskRpc,
   changeTaskModel as changeTaskModelRpc,
   createChannel as createChannelRpc,
   createTask as createTaskRpc,
   deleteTask as deleteTaskRpc,
   editChannel as editChannelRpc,
+  finishTask as finishTaskRpc,
   initTasks as initTasksRpc,
   loadTasks as loadTasksRpc,
+  pauseTask as pauseTaskRpc,
   readTaskFile as readTaskFileRpc,
   renameChannel as renameChannelRpc,
+  reopenTask as reopenTaskRpc,
+  restartTask as restartTaskRpc,
+  resumeTask as resumeTaskRpc,
   retryTask as retryTaskRpc,
   sendTaskPrompt as sendTaskPromptRpc,
   setChannelArchived as setChannelArchivedRpc,
@@ -56,12 +62,13 @@ import { isRealDirectory, refreshTasksIndex, writeTasksIndex } from "./index-fil
 import {
   changeTaskAgentModel,
   createTaskAndLaunch,
-  deleteFailedTask,
   drainTaskQueue,
+  restartTaskAgent,
   retryFailedTask,
   sendTaskAgentPrompt,
   startQueuedTask,
 } from "./launch";
+import { cancelTask, deleteTask, finishTask, pauseTask, remainingWork, reopenTask, resumeTask } from "./lifecycle";
 import { withOpenTasks } from "./recurring";
 import {
   EMPTY_REMOTE_SNAPSHOT,
@@ -1115,7 +1122,15 @@ export function registerTasks(
     remember(paseo);
     const runtime = await collectRuntime(paseo);
     const remote = await remoteHosts.snapshot(paseo);
-    return loadTaskDetail(await tasksRoot(), id, runtime, paseo, workerReports, rememberWorker, remote);
+    const root = await tasksRoot();
+    const detail = await loadTaskDetail(root, id, runtime, paseo, workerReports, rememberWorker, remote);
+    if (detail.task.lifecycle !== "done" && detail.task.lifecycle !== "cancelled") return detail;
+    try {
+      return { ...detail, remaining: await remainingWork(paseo, root, resolveHome(await readConfig()), id) };
+    } catch (error) {
+      console.warn(`[firstmate] could not list what task ${id} still has:`, error);
+      return detail;
+    }
   });
 
   server.handle(readTaskFileRpc, async ({ taskId, path }, { paseo }) => {
@@ -1164,9 +1179,52 @@ export function registerTasks(
     };
   });
 
+  /** Capacity freed: start what is queued, without holding the captain's request open for it. */
+  const drainLater = (paseo: PaseoApi) => {
+    void drainQueue(paseo).catch((error: unknown) => {
+      console.warn("[firstmate] could not start queued tasks:", error);
+    });
+  };
+
   server.handle(deleteTaskRpc, async ({ id }, { paseo }) => {
     remember(paseo);
-    return deleteFailedTask(paseo, readConfig, await tasksRoot(), id, launchHooks);
+    return deleteTask(paseo, readConfig, await tasksRoot(), id, launchHooks);
+  });
+
+  server.handle(pauseTaskRpc, async ({ id }, { paseo }) => {
+    remember(paseo);
+    const result = await pauseTask(paseo, readConfig, await tasksRoot(), id, launchHooks);
+    drainLater(paseo);
+    return result;
+  });
+
+  server.handle(resumeTaskRpc, async ({ id }, { paseo }) => {
+    remember(paseo);
+    return resumeTask(paseo, readConfig, await tasksRoot(), id, launchHooks);
+  });
+
+  server.handle(finishTaskRpc, async ({ id }, { paseo }) => {
+    remember(paseo);
+    const result = await finishTask(paseo, readConfig, await tasksRoot(), id, launchHooks);
+    if (result.done) drainLater(paseo);
+    return result;
+  });
+
+  server.handle(cancelTaskRpc, async ({ id }, { paseo }) => {
+    remember(paseo);
+    const result = await cancelTask(paseo, readConfig, await tasksRoot(), id, launchHooks);
+    drainLater(paseo);
+    return result;
+  });
+
+  server.handle(reopenTaskRpc, async ({ id }, { paseo }) => {
+    remember(paseo);
+    return reopenTask(paseo, readConfig, await tasksRoot(), id, launchHooks);
+  });
+
+  server.handle(restartTaskRpc, async ({ id }, { paseo }) => {
+    remember(paseo);
+    return { task: await restartTaskAgent(paseo, readConfig, await tasksRoot(), id, launchHooks), warnings: [] };
   });
 
   server.handle(changeTaskModelRpc, async ({ id, provider }, { paseo }) => {

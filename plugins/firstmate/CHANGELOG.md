@@ -15,6 +15,7 @@ read before you move.
 
 ### Fixed
 
+- **Done closes a finished task whose repository has no clone in `repos/`.** With repository clones off, a repository the summary names was found only through a worktree that still existed, so once the worktree was archived after the merge, Done answered “there is no clone to check” for good. It is now looked up at its local path in `data/projects.md`, its task branches are checked as in a clone, and it is fetched when something looks unlanded.
 - **Tasks list shows every open task under its channel** (Paseo 0.22+). **Needs you** and **To review** stay in their sections at the top, and those same rows also appear under the channel heading, in that order ahead of working, waiting, paused, and queued. A channel whose only open task is in one of those sections no longer shows a count and an empty body. All channels, one channel, and search use the same list.
 
 ### Added

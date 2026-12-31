@@ -312,7 +312,9 @@ rest (**Change model**, **Open in Paseo**, and the ones that ask you to confirm)
 
 Nothing is ever forced: no worktree with uncommitted work is removed, and no branch is deleted. A
 branch counts as landed when its commits are in the repository's default branch (on `origin`, where it
-has one, fetched when Done finds something unlanded).
+has one, fetched when Done finds something unlanded). A repository the summary names that has no clone
+in `repos/` is checked where `data/projects.md` places it, when that is the absolute path of a local git
+repository; one that cannot be found or checked keeps the task open.
 
 Repo management screens are not built yet; the existing FirstMate board and first mate behave as
 before. Polling never creates the tasks directory until you turn Tasks on, add a channel, or add a task.

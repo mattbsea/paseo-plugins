@@ -322,23 +322,15 @@ function TasksSettingsGroup({
   const [limitDraft, setLimitDraft] = useState<string | null>(null);
   const taskModelOptions = useMemo(
     () => [
-      {
-        label: "Same as the first mate",
-        value: "",
-        detail:
-          "When the first mate runs on Cheapskate, each task launches directly on the model behind Cheapskate at that moment (no automatic fallback).",
-      },
-      ...withCurrent(
-        models.options.filter((option) => !option.value.startsWith("cheapskate/")),
-        current?.tasksProvider ?? "",
-      ),
+      { label: "Same as the first mate", value: "" },
+      ...withCurrent(models.options, current?.tasksProvider ?? ""),
     ],
     [models.options, current?.tasksProvider],
   );
   const modeSelection =
     current?.tasksProvider && current.tasksProvider !== ""
       ? current.tasksProvider
-      : mate !== null && mate.provider !== "cheapskate"
+      : mate !== null
         ? mate.model
           ? `${mate.provider}/${mate.model}`
           : mate.provider
@@ -400,7 +392,6 @@ function TasksSettingsGroup({
         />
         <OptionPicker
           label="Default model for tasks"
-          hint='When "Same as the first mate" is selected and the first mate runs on Cheapskate, each task launches directly on the model behind Cheapskate at that moment (no automatic fallback).'
           title="Default model for tasks"
           value={current?.tasksProvider ?? ""}
           options={taskModelOptions}

@@ -215,10 +215,12 @@ describe("task settings and desks root", () => {
     expect(() => resolveDesksRoot(insideHome)).toThrow(/outside/i);
   });
 
-  it("refuses non-integer/zero tasksLimit and direct cheapskate tasksProvider", async () => {
+  it("refuses non-integer/zero tasksLimit but accepts a cheapskate tasksProvider", async () => {
     await expect(updateFirstmateConfig({ tasksLimit: 0 })).rejects.toThrow(/1 or more/i);
     await expect(updateFirstmateConfig({ tasksLimit: 1.5 })).rejects.toThrow(/whole number/i);
-    await expect(updateFirstmateConfig({ tasksProvider: "cheapskate/auto" })).rejects.toThrow(/cheapskate/i);
+    await expect(updateFirstmateConfig({ tasksProvider: "cheapskate/cheapskate" })).resolves.toMatchObject({
+      tasksProvider: "cheapskate/cheapskate",
+    });
 
     const saved = await updateFirstmateConfig({
       tasksLimit: 5,

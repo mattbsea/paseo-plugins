@@ -106,9 +106,12 @@ export function registerTaskOpenHook(
       tasksRoot: resolveTasksRoot(config),
       taskId,
     });
+    // Appended here, not in the charter file, so homes that already have one get it too.
+    const cheapskate =
+      request.provider === "cheapskate" ? [withoutNotes(await readTemplate(TEMPLATES.taskCheapskate))] : [];
     return {
       ...request,
-      appendSystemPrompt: [...(request.appendSystemPrompt ?? []), charter],
+      appendSystemPrompt: [...(request.appendSystemPrompt ?? []), charter, ...cheapskate],
     };
   });
 }

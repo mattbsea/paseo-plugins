@@ -49,6 +49,7 @@ export const TEMPLATES = {
   taskFirstBriefing: "parts/task-first-briefing.md",
   taskBriefing: "parts/task-briefing.md",
   taskPreparedBrief: "parts/task-prepared-brief.md",
+  taskCheapskate: "parts/task-cheapskate.md",
   ahoy: "messages/ahoy.md",
   ahoyArgs: "messages/ahoy-args.md",
   bearings: "messages/bearings.md",

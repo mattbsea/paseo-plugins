@@ -52,8 +52,8 @@ try {
   check(true, `compiled without node_modules in ${Date.now() - started} ms`);
   check(true, `client bundle ${(clientBundle.length / 1024).toFixed(0)} KiB, server bundle ${(serverBundle.length / 1024).toFixed(0)} KiB`);
 
-  // Client bundle: evaluate with host modules stubbed and register against recording
-  // contexts shaped like a 0.11/0.12 host (no addFilePanel) and a 0.13 host (with it).
+  // Client bundle: evaluate with host modules stubbed and register against a recording
+  // context shaped like the 0.23.0 host (addFilePanel included; the manifest requires it).
   const stubModule = new Proxy(
     {},
     { get: (_target, key) => (key === "__esModule" ? true : key === "Platform" ? { OS: "ios" } : () => null) },
@@ -63,8 +63,7 @@ try {
   const clientRequire = (name) => (name === "zod" || name === "@getpaseo/plugin" ? daemonRequire(name) : stubModule);
   const clientExports = (0, eval)(clientBundle)(clientRequire);
   for (const [host, methods] of [
-    ["0.11 host", ["addScreen", "addSidebarHeaderItem", "addWorkspacePanel", "addCommandCenterItem", "addSlashCommand"]],
-    ["0.13 host", ["addScreen", "addSidebarHeaderItem", "addWorkspacePanel", "addCommandCenterItem", "addSlashCommand", "addFilePanel"]],
+    ["0.23 host", ["addScreen", "addSidebarHeaderItem", "addWorkspacePanel", "addCommandCenterItem", "addSlashCommand", "addFilePanel"]],
   ]) {
     const registrations = [];
     const context = Object.fromEntries(

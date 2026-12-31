@@ -1,10 +1,20 @@
-import { type PluginOpenScreenInput, type PluginScreenProps, usePaseo } from "@getpaseo/plugin/client";
+import { type PluginOpenScreenInput, type PluginScreenProps, type PluginTab, usePaseo } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import { ModelsPanel } from "./models-panel";
 
 export const MODELS_SCREEN_ID = "models";
+
+// The screen renders ModelsPanel outside a workspace tab, so it has no tab handle of its
+// own; ModelsPanel never reads it. A placeholder keeps the props type-complete.
+const NO_TAB: PluginTab = {
+  id: "",
+  state: undefined,
+  setModified() {},
+  setTitle() {},
+  setState() {},
+};
 
 // The sidebar has no workspace context, so the screen carries the workspace in its params
 // (kept in the URL across reloads) and remembers the last one for the next sidebar press.
@@ -40,6 +50,10 @@ export function createModelsScreen(openScreen: (input: PluginOpenScreenInput) =>
           host={props.host}
           layout={props.layout}
           navigation={props.navigation}
+          params={{}}
+          revision={0}
+          tab={NO_TAB}
+          openScreen={props.openScreen}
         />
       </View>
     ) : (
@@ -64,7 +78,7 @@ function useWorkspaceEntries() {
           entries.push({
             id: entry.id,
             label: entry.name,
-            detail: entry.projectDisplayName,
+            detail: entry.projectDisplayName ?? "",
             activityAt: entry.activityAt ?? entry.statusEnteredAt ?? "",
           });
         }

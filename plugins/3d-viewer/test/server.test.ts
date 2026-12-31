@@ -15,7 +15,10 @@ const input = (path: string, includePayload?: boolean) =>
 
 const fixtures = join(__dirname, "fixtures");
 let workspace: string;
+let outside: string;
 let context: PluginHandlerContext;
+let canSymlink = true;
+const hasMkfifo = process.platform !== "win32";
 
 beforeAll(() => {
   workspace = mkdtempSync(join(tmpdir(), "viewer-3d-test-"));
@@ -23,9 +26,14 @@ beforeAll(() => {
   // Things the list must skip and the reader must refuse.
   cpSync(join(fixtures, "cube.obj"), join(workspace, "node_modules", "pkg", "cube.obj"), { recursive: true });
   cpSync(join(fixtures, "cube.obj"), join(workspace, ".hidden", "cube.obj"), { recursive: true });
-  const outside = mkdtempSync(join(tmpdir(), "viewer-3d-outside-"));
+  outside = mkdtempSync(join(tmpdir(), "viewer-3d-outside-"));
   writeFileSync(join(outside, "secret.stl"), "solid x\nendsolid x\n");
-  symlinkSync(join(outside, "secret.stl"), join(workspace, "escape.stl"));
+  try {
+    symlinkSync(join(outside, "secret.stl"), join(workspace, "escape.stl"));
+  } catch {
+    // Windows without Developer Mode or elevation throws EPERM on symlink creation.
+    canSymlink = false;
+  }
   context = {
     paseo: {
       workspaces: {
@@ -38,7 +46,10 @@ beforeAll(() => {
   } as unknown as PluginHandlerContext;
 });
 
-afterAll(() => rmSync(workspace, { recursive: true, force: true }));
+afterAll(() => {
+  rmSync(workspace, { recursive: true, force: true });
+  rmSync(outside, { recursive: true, force: true });
+});
 
 async function payload(open: Awaited<ReturnType<typeof handleOpen>>): Promise<Uint8Array> {
   const parts: Buffer[] = [];
@@ -91,7 +102,9 @@ describe("model.open", () => {
   it("refuses paths and symlinks that leave the workspace", async () => {
     await expect(handleOpen(input("../x.stl"), context)).rejects.toThrow(/outside/);
     await expect(handleOpen(input("/etc/x.stl"), context)).rejects.toThrow(/outside/);
-    await expect(handleOpen(input("escape.stl"), context)).rejects.toThrow(/outside/);
+    if (canSymlink) {
+      await expect(handleOpen(input("escape.stl"), context)).rejects.toThrow(/outside/);
+    }
   });
 
   it("refuses unsupported, missing and mislabelled files", async () => {
@@ -108,19 +121,20 @@ describe("model.open", () => {
     expect(open.dimensions!.x).toBeCloseTo(40, 3);
   });
 
-  it("accepts absolute paths that reach the workspace through a symlinked parent", async () => {
+  it("accepts absolute paths that reach the workspace through a symlinked parent", async (ctx) => {
+    if (!canSymlink) {
+      ctx.skip();
+      return;
+    }
     const alias = join(mkdtempSync(join(tmpdir(), "viewer-3d-alias-")), "ws");
     symlinkSync(workspace, alias);
     const open = await handleOpen(input(join(alias, "models/cube.obj")), context);
     expect(open.path).toBe("models/cube.obj");
   });
 
-  it("refuses glTF resources that are FIFOs, outside, or repeated past the size limit", async () => {
+  it("refuses glTF resources that are outside or repeated past the size limit", async () => {
     const gltf = (uris: string[]) =>
       JSON.stringify({ asset: { version: "2.0" }, buffers: uris.map((uri) => ({ uri, byteLength: 1 })) });
-    execFileSync("mkfifo", [join(workspace, "pipe.bin")]);
-    writeFileSync(join(workspace, "fifo.gltf"), gltf(["pipe.bin"]));
-    await expect(handleOpen(input("fifo.gltf"), context)).rejects.toThrow(/regular files/);
     writeFileSync(join(workspace, "outside.gltf"), gltf(["../../etc/passwd"]));
     await expect(handleOpen(input("outside.gltf"), context)).rejects.toThrow(/outside/);
     // 100 references to a 4 MiB buffer would embed ~530 MiB of base64.
@@ -128,6 +142,16 @@ describe("model.open", () => {
     writeFileSync(join(workspace, "repeat.gltf"), gltf(Array(100).fill("big.bin")));
     await expect(handleOpen(input("repeat.gltf"), context)).rejects.toThrow(/size limit/);
   });
+
+  if (hasMkfifo) {
+    it("refuses glTF resources that are FIFOs", async () => {
+      const gltf = (uris: string[]) =>
+        JSON.stringify({ asset: { version: "2.0" }, buffers: uris.map((uri) => ({ uri, byteLength: 1 })) });
+      execFileSync("mkfifo", [join(workspace, "pipe.bin")]);
+      writeFileSync(join(workspace, "fifo.gltf"), gltf(["pipe.bin"]));
+      await expect(handleOpen(input("fifo.gltf"), context)).rejects.toThrow(/regular files/);
+    });
+  }
 
   it("refuses GLB files with external resources", async () => {
     const glb = readFileSync(join(fixtures, "cube.glb"));

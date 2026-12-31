@@ -2,8 +2,9 @@ import type { PluginHostProps } from "@getpaseo/plugin/client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import { formatForPath } from "../shared/formats";
-import type { Dimensions } from "../shared/rpc";
+import type { Dimensions, OpenedModel } from "../shared/rpc";
 import { useModel } from "./load-model";
+import { NativeViewport } from "./native-viewport";
 import type { ModelStats, ViewDirection } from "./vendor/viewer-engine";
 import { canRender3d, mountViewer, type Viewer, type ViewerColors } from "./web";
 
@@ -19,20 +20,26 @@ export function ModelView({ workspaceId, path, theme, layout, onBack, externalRe
   const [reloads, setRevision] = useState(0);
   const revision = reloads + externalRevision;
   const info = formatForPath(path);
-  // Native clients cannot draw, so only CAD files (whose dimensions the daemon measures)
-  // are opened there; mesh files are not read at all.
-  const query = useModel(workspaceId, path, canRender3d, revision, canRender3d || info?.kind === "cad");
+  // What the daemon reported when it last opened this file; keyed by path so a retarget
+  // to another file never shows the previous file's size for a moment.
+  const [opened, setOpened] = useState<{ path: string; info: OpenedModel } | null>(null);
+  const openedInfo = opened?.path === path ? opened.info : null;
+  // Native clients stream the payload through NativeViewport instead; the web query
+  // stays disabled there so the file is opened exactly once.
+  const query = useModel(workspaceId, path, canRender3d, revision, canRender3d);
   const styles = useStyles(theme, layout.compact);
+  const fileBytes = query.data?.info.fileBytes ?? openedInfo?.fileBytes ?? null;
 
   const header = (
     <View style={styles.header}>
       {onBack ? <ToolButton label="‹ Models" onPress={onBack} styles={styles} /> : null}
       <View style={styles.titleBlock}>
         <Text style={styles.title} numberOfLines={1}>
-          {path.split("/").pop()}
+          {/* Split on both separators: file panels hand over Windows absolute paths. */}
+          {path.split(/[\\/]/).pop()}
         </Text>
         <Text style={styles.muted} numberOfLines={1}>
-          {[info?.label, query.data ? formatBytes(query.data.info.fileBytes) : null, path].filter(Boolean).join(" · ")}
+          {[info?.label, fileBytes !== null ? formatBytes(fileBytes) : null, path].filter(Boolean).join(" · ")}
         </Text>
       </View>
       <ToolButton label="Reload" onPress={() => setRevision((value) => value + 1)} styles={styles} />
@@ -51,19 +58,19 @@ export function ModelView({ workspaceId, path, theme, layout, onBack, externalRe
   }
 
   if (!canRender3d) {
+    // iOS and Android: the same scene, drawn inside a sandboxed HtmlFrame page.
     return (
       <View style={styles.screen}>
         {header}
-        <View style={styles.centered}>
-          {query.fetchStatus === "fetching" ? <ActivityIndicator color={theme.colors.foregroundMuted} /> : null}
-          <Text style={styles.body}>
-            3D preview needs WebGL, which is available in the Paseo desktop app and in a web browser. Open this
-            workspace there to orbit the model.
-          </Text>
-          {query.data?.info.dimensions ? (
-            <DimensionsReadout dimensions={query.data.info.dimensions} triangles={query.data.info.triangles} styles={styles} />
-          ) : null}
-        </View>
+        <NativeViewport
+          workspaceId={workspaceId}
+          path={path}
+          revision={revision}
+          cad={info?.kind === "cad"}
+          theme={theme}
+          styles={styles}
+          onOpened={(modelInfo) => setOpened({ path, info: modelInfo })}
+        />
       </View>
     );
   }
@@ -207,7 +214,7 @@ function WebViewport({
   );
 }
 
-function DimensionsReadout({
+export function DimensionsReadout({
   dimensions,
   triangles,
   conversionMs,
@@ -230,7 +237,7 @@ function DimensionsReadout({
   );
 }
 
-function ToolButton({
+export function ToolButton({
   label,
   onPress,
   active,
@@ -264,7 +271,7 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
 }
 
-type Styles = ReturnType<typeof useStyles>;
+export type Styles = ReturnType<typeof useStyles>;
 
 function useStyles(theme: PluginHostProps["theme"], compact: boolean) {
   return useMemo(
@@ -282,7 +289,6 @@ function useStyles(theme: PluginHostProps["theme"], compact: boolean) {
       titleBlock: { flex: 1, minWidth: 0 },
       title: { color: theme.colors.foreground, fontSize: compact ? 15 : 16, fontWeight: "600" as const },
       muted: { color: theme.colors.foregroundMuted, fontSize: 12 },
-      body: { color: theme.colors.foreground, fontSize: 14, textAlign: "center" as const, maxWidth: 420 },
       danger: { color: theme.colors.statusDanger, fontSize: 14, textAlign: "center" as const, maxWidth: 520 },
       centered: {
         flex: 1,

@@ -1,6 +1,6 @@
 import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
-import { type AddFilePanel, ModelFilePanel } from "./client/file-panel";
+import { ModelFilePanel } from "./client/file-panel";
 import { MODELS_PANEL_ID, ModelsPanel } from "./client/models-panel";
 import { createModelsScreen, MODELS_SCREEN_ID, modelsScreenTarget } from "./client/models-screen";
 import { selectModel } from "./client/selection";
@@ -54,22 +54,15 @@ export default function contribute(client: PluginClientContext) {
         openPanel(MODELS_PANEL_ID);
       },
     }),
+    // Paseo 0.23+: also offer the viewer for model files opened from the file explorer.
+    client.addFilePanel({
+      id: "model",
+      title: "3D model",
+      icon: "Box",
+      files: { extensions: MODEL_EXTENSIONS },
+      Component: ModelFilePanel,
+    }),
   ];
-
-  // Paseo 0.13+ (unreleased at the time of writing): also offer the viewer for model files
-  // opened from the file explorer. Older hosts lack addFilePanel and skip this.
-  const addFilePanel = (client as unknown as { addFilePanel?: AddFilePanel }).addFilePanel;
-  if (typeof addFilePanel === "function") {
-    removers.push(
-      addFilePanel.call(client, {
-        id: "model",
-        title: "3D model",
-        icon: "Box",
-        files: { extensions: MODEL_EXTENSIONS },
-        Component: ModelFilePanel,
-      }),
-    );
-  }
 
   return () => {
     for (const remove of removers) remove();

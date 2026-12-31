@@ -15,8 +15,9 @@ copy of OpenCascade. Other formats are read on the daemon and drawn in the app. 
 plugin reads only files with these extensions inside the current workspace, and makes no
 network requests.
 
-The 3D view works in the Paseo desktop app and in a browser. The iOS and Android apps
-list the models, and show STEP, IGES and BREP dimensions, but cannot draw them.
+The 3D view works in the Paseo desktop app, in a browser, and in the iOS and Android
+apps, where the same viewer runs inside a sandboxed HtmlFrame page and the model streams
+to it in acknowledged sub-chunks.
 
-Requires Paseo 0.11.1 or later. Draco-compressed glTF, OBJ material files, point clouds
+Requires Paseo 0.23.0 or later. Draco-compressed glTF, OBJ material files, point clouds
 and native CAD formats such as FreeCAD or Fusion files are not supported.

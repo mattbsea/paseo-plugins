@@ -21,7 +21,7 @@ paseo plugin add git:mattbsea/paseo-plugins:plugins/3d-viewer --ref feat/3d-view
 The `git:` prefix is required: a bare `owner/name` is a registry ID. The install runs no package manager and needs no network beyond the Git
 fetch. See [Bundled dependencies](#bundled-dependencies).
 
-Requires Paseo 0.11.1 or later for both the daemon and the app.
+Requires Paseo 0.23.0 or later for both the daemon and the app.
 
 ## Use it
 
@@ -36,10 +36,8 @@ Requires Paseo 0.11.1 or later for both the daemon and the app.
 - **`/view3d path/to/part.step`** in the composer opens that file in the tab. The path is
   relative to the workspace.
 - The tab can also go in the Explorer sidebar.
-- **Paseo 0.13+ (unreleased when this was written):** the plugin also registers a
-  *file panel*, so model files opened from the file explorer offer **3D model** in
-  "Open with". This path is feature-detected and has not been run against a real 0.13
-  host. See [Limitations](#limitations).
+- Model files opened from the file explorer offer **3D model** in "Open with": the plugin
+  registers a file panel for every supported extension (Paseo 0.23.0+).
 
 Toolbar buttons:
 
@@ -91,20 +89,19 @@ These are stated rather than half-done:
   materials do display.
 - **FreeCAD `.FCStd`, Fusion `.f3d`, SolidWorks and other native CAD formats.** No
   maintained, permissively usable npm library reads them.
-- **Native iOS/Android rendering.** See [Platforms](#platforms).
 
 ## Platforms
 
 | Client | Behaviour |
 | --- | --- |
-| Paseo desktop (Electron), Paseo in a browser | Full WebGL viewer |
-| iOS / Android app | File list, file details and, for STEP/IGES/BREP, the daemon-computed bounding box, plus a note that 3D preview needs the desktop or web app |
+| Paseo desktop (Electron), Paseo in a browser | Full WebGL viewer, drawn in-process |
+| iOS / Android app | The same viewer, drawn inside a sandboxed `HtmlFrame` page; the model streams to it in acknowledged 512 KiB base64 sub-chunks |
 
-Plugin panels are React Native components. The host provides no WebGL view or JavaScript
-WebView to native plugins, so there is no supported way to draw the model there. The
-documented `DocumentFrame` disables JavaScript on native. All browser API use is confined
-to `client/web.ts` behind `Platform.OS === "web"`, and the three.js engine is required
-lazily from there, so native clients never evaluate it.
+Plugin panels are React Native components. On native, the three.js engine runs inside the
+`HtmlFrame` page (`engine/frame.ts`, bundled into `client/vendor/viewer-frame-html.js`)
+and the panel drives it over `postMessage`; all browser API use in the React Native tree
+stays confined to `client/web.ts` behind `Platform.OS === "web"`, and the in-process
+three.js engine is required lazily from there, so native clients never evaluate it twice.
 
 ## How it works
 
@@ -119,7 +116,8 @@ model.open {workspaceId, path} ──────────────► res
                                                  keep the payload for 5 min
 ◄──────────── token, size, chunkCount, CAD dimensions
 model.chunk {token, i} × n ──────────────────► 3 MiB slices, base64
-three.js engine (web only) parses and renders
+three.js engine parses and renders. Desktop/web do this in-process; iOS/Android stream
+the slices on into the HtmlFrame page in acked 512 KiB sub-chunks.
 ```
 
 - Files are read on the daemon. The workspace root comes from the Paseo SDK
@@ -144,6 +142,7 @@ keeps installs offline and reproducible:
 | --- | --- | --- |
 | `client/vendor/viewer-engine.js` | `engine/` and the parts of three.js it uses, one minified ESM file with no imports (~680 KiB) | `engine/` + `three` |
 | `client/vendor/viewer-engine.d.ts` | Hand-written, import-free types for it. Paseo's compiler follows type imports, so a declaration that imported `three` would fail without `node_modules`. `test/engine-types.ts` checks it against `engine/`. | — |
+| `client/vendor/viewer-frame-html.js` | The mobile viewer page: `engine/frame.ts` and three.js as one minified IIFE inside an HTML fragment for `<HtmlFrame>`, ~700 KiB | `engine/frame.ts` + `three` |
 | `server/vendor/occt-import-js.js` | The Emscripten glue, verbatim | `occt-import-js` |
 | `server/vendor/occt-wasm.js` | The 7.3 MiB `occt-import-js.wasm`, brotli-compressed and base64-encoded (~3 MiB) | `occt-import-js` |
 
@@ -200,19 +199,14 @@ Fixtures and their expected sizes are listed in
 
 ## Limitations
 
-- **File panels need Paseo 0.13, which is not released.** The documented `addFilePanel`
-  API is not in `@getpaseo/plugin` 0.11 or 0.12. The plugin registers one only when the
-  host provides it, using local types written from the public docs. Until 0.13 ships,
-  models open from the **3D models** tab or `/view3d`, not by clicking a file in the
-  explorer.
-- **The manifest says `>=0.11.1`, not the `>=0.13.0` the docs ask of file-panel plugins.**
-  This is deliberate. The file panel is optional and feature-detected, and declaring
-  0.13 would block installation on every released Paseo.
 - **OpenCascade runs on the plugin process's main thread with no timeout.** While a large
   STEP or IGES file is being tessellated, other requests from this plugin (the model
   list, chunk transfers) wait. The 64 MiB CAD limit bounds this, but a pathological file
   can still take a long time. Moving tessellation to a worker thread would fix it.
-- Workspace panels take no parameters in 0.11/0.12. The file that `/view3d` chooses is
+- Workspace panels take no parameters. The file that `/view3d` chooses is
   kept in app memory, so a restored tab starts at the file list.
+- The mobile viewer has been verified on Paseo 0.23.0 on iOS; Android has not been tested
+  on device yet (the protocol and bundle are covered by `test/frame.test.ts` and
+  `test/frame-html.test.ts`).
 - The STEP and STL fixtures were rendered in headless Chromium using the same engine
   bundle. They have not been rendered inside the Paseo app.

@@ -1452,3 +1452,127 @@ describe("iOS keyboard and embedded AgentChat layout", () => {
     act(() => splitTree.unmount());
   });
 });
+
+describe("TaskPage step spinner gating", () => {
+  const steps = [
+    { text: "Inspect bug", status: "completed" as const, detail: null },
+    { text: "Patch StepRow", status: "in_progress" as const, detail: null },
+    { text: "Open PR", status: "pending" as const, detail: null },
+  ];
+
+  function renderPage(current: TaskListItem, compact: boolean) {
+    mockState.detail = {
+      task: current,
+      brief: "Fix the step indicator.",
+      steps,
+      updates: [],
+      files: [],
+      workers: [],
+      agentArchived: false,
+    };
+    let tree!: ReturnType<typeof create>;
+    act(() => {
+      tree = create(
+        createElement(TaskPage, {
+          theme: THEME,
+          compact,
+          taskId: current.id,
+          channels: [channel("garden", "Garden")],
+          allTasks: [current],
+          pollSeconds: 5,
+          onBack() {},
+          onSelectChannel() {},
+          onSelectTask() {},
+        }),
+      );
+    });
+    return tree;
+  }
+
+  function stepTextNode(tree: ReturnType<typeof create>, label: string) {
+    return tree.root.findAllByType("Text" as never).find((node) => collectText(node) === label);
+  }
+
+  function stepSpinners(tree: ReturnType<typeof create>) {
+    return tree.root.findAllByType("ActivityIndicator" as never).filter((node) => {
+      const style = node.props.style as { transform?: Array<{ scale?: number }> } | undefined;
+      return style?.transform?.some((entry) => entry.scale === 15 / 20) === true;
+    });
+  }
+
+  function stepCircleDots(tree: ReturnType<typeof create>) {
+    return tree.root
+      .findAllByType("Icon" as never)
+      .filter((node) => node.props.name === "CircleDot" && node.props.size === 15);
+  }
+
+  it("spins the in_progress step when task.state is working on wide and compact layouts", () => {
+    const workingTask = task("t-work", "garden", "Working task", {
+      lifecycle: "open",
+      state: "working",
+      agentId: "agent-1",
+    });
+
+    for (const compact of [false, true]) {
+      const tree = renderPage(workingTask, compact);
+      const detailsBtn = button(tree, "Details");
+      if (detailsBtn) {
+        act(() => {
+          detailsBtn.props.onPress();
+        });
+      }
+      const renderedText = collectText(tree.toJSON());
+      expect(renderedText).toContain("Patch StepRow");
+      if (compact) {
+        expect(renderedText).not.toContain("Inspect bug");
+        expect(renderedText).not.toContain("Open PR");
+      } else {
+        expect(renderedText).toContain("Inspect bug");
+        expect(renderedText).toContain("Open PR");
+      }
+      expect(stepSpinners(tree)).toHaveLength(1);
+      expect(stepCircleDots(tree)).toHaveLength(0);
+      expect(stepTextNode(tree, "Patch StepRow")?.props.style.fontWeight).toBe("600");
+      act(() => tree.unmount());
+    }
+  });
+
+  it("renders a static CircleDot and zero spinners when task.state is not working", () => {
+    const nonWorkingStates: Array<{ state: TaskListItem["state"]; lifecycle: TaskListItem["lifecycle"]; agentId: string | null }> = [
+      { state: "to-review", lifecycle: "open", agentId: "agent-1" },
+      { state: "needs-you", lifecycle: "open", agentId: "agent-1" },
+      { state: "waiting", lifecycle: "open", agentId: "agent-1" },
+      { state: "paused", lifecycle: "paused", agentId: "agent-1" },
+      { state: "queued", lifecycle: "queued", agentId: null },
+      { state: "done", lifecycle: "done", agentId: "agent-1" },
+      { state: "cancelled", lifecycle: "cancelled", agentId: "agent-1" },
+    ];
+
+    for (const { state, lifecycle, agentId } of nonWorkingStates) {
+      const current = task(`t-${state}`, "garden", `Task ${state}`, { lifecycle, state, agentId });
+      for (const compact of [false, true]) {
+        const tree = renderPage(current, compact);
+        expect(tree.root.findAllByType("ActivityIndicator" as never)).toHaveLength(0);
+        const detailsBtn = button(tree, "Details");
+        if (detailsBtn) {
+          act(() => {
+            detailsBtn.props.onPress();
+          });
+        }
+        const renderedText = collectText(tree.toJSON());
+        expect(renderedText).toContain("Patch StepRow");
+        if (compact) {
+          expect(renderedText).not.toContain("Inspect bug");
+          expect(renderedText).not.toContain("Open PR");
+        } else {
+          expect(renderedText).toContain("Inspect bug");
+          expect(renderedText).toContain("Open PR");
+        }
+        expect(tree.root.findAllByType("ActivityIndicator" as never)).toHaveLength(0);
+        expect(stepCircleDots(tree)).toHaveLength(1);
+        expect(stepTextNode(tree, "Patch StepRow")?.props.style.fontWeight).toBe("400");
+        act(() => tree.unmount());
+      }
+    }
+  });
+});

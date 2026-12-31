@@ -1,8 +1,8 @@
 /**
  * Task page (`3-task-page` / `6-phone` mockups): restated request, question
- * card with clickable answer buttons, Start / Try again / Delete / Change model
- * / Open in Paseo controls, Steps, Siblings, Files, Updates, and embedded
- * `<AgentChat>` for live open/paused/starting tasks.
+ * card with clickable answer buttons, Start / Pause / Resume / Done / Reopen in
+ * the header and the rest behind `⋯`, Steps, Siblings, Files, Updates, and
+ * embedded `<AgentChat>` for live open/paused/starting tasks.
  *
  * Trial 7 guard: `<AgentChat>` renders an enabled **Unarchive** button for
  * archived agents, which would bypass FirstMate's Reopen flow. `<AgentChat>`
@@ -18,9 +18,15 @@ import { useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 
 import {
+  cancelTask,
   changeTaskModel,
   deleteTask,
+  finishTask,
+  pauseTask,
   readTaskFile,
+  reopenTask,
+  restartTask,
+  resumeTask,
   retryTask,
   sendTaskPrompt,
   showTask,
@@ -49,6 +55,7 @@ import {
   updateTimeLabel,
 } from "./format";
 import { withAlpha } from "./icons";
+import { TaskMenuModal, TaskNoticeCard, remainingLines, type TaskMenuItem, type TaskNotice } from "./lifecycle";
 import { TASKS_QUERY_KEY } from "./query";
 
 interface TaskPreviewTarget {
@@ -334,6 +341,12 @@ export function TaskPage({
   const remove = useRpc(deleteTask);
   const changeModel = useRpc(changeTaskModel);
   const sendPrompt = useRpc(sendTaskPrompt);
+  const pause = useRpc(pauseTask);
+  const resume = useRpc(resumeTask);
+  const finish = useRpc(finishTask);
+  const cancel = useRpc(cancelTask);
+  const reopen = useRpc(reopenTask);
+  const restart = useRpc(restartTask);
   const toast = useToast();
   const queryClient = useQueryClient();
   const pane = useRef<View>(null);
@@ -346,6 +359,9 @@ export function TaskPage({
   const [openFile, setOpenFile] = useState<TaskPreviewTarget | null>(null);
   const [modelModalOpen, setModelModalOpen] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [finishing, setFinishing] = useState(false);
+  const [notice, setNotice] = useState<TaskNotice | null>(null);
 
   const detailQuery = useQuery({
     queryKey: ["firstmate", "tasks", "detail", taskId],
@@ -360,10 +376,17 @@ export function TaskPage({
 
   function runAction<T>(promise: Promise<T>, onSuccess: (result: T) => void): void {
     setActionBusy(true);
+    setNotice(null);
     promise
       .then(onSuccess)
-      .catch((caught: unknown) => toast.error(errorText(caught)))
-      .finally(() => setActionBusy(false));
+      .catch((caught: unknown) => {
+        toast.error(errorText(caught));
+        refreshAll();
+      })
+      .finally(() => {
+        setActionBusy(false);
+        setFinishing(false);
+      });
   }
 
   const fallbackTask = allTasks.find((item) => item.id === taskId) ?? null;
@@ -614,6 +637,66 @@ export function TaskPage({
       ? () => navigation.openAgent({ agentId: task.agentId! })
       : null;
 
+  const closed = task.lifecycle === "done" || task.lifecycle === "cancelled";
+  const canPause = task.lifecycle === "open";
+  const canResume = task.lifecycle === "paused";
+  const canFinish = task.lifecycle === "open" || task.lifecycle === "paused";
+  const canCancel = canFinish || task.lifecycle === "queued" || task.lifecycle === "starting";
+
+  const menuItems: TaskMenuItem[] = [];
+  if (canChangeModel) {
+    menuItems.push({
+      key: "model",
+      icon: "Cpu",
+      label: "Change model",
+      hint: model ?? "Choose the model for this task's agent",
+      onPress: () => setModelModalOpen(true),
+    });
+  }
+  if (openAgent !== null) {
+    menuItems.push({
+      key: "open",
+      icon: "ExternalLink",
+      label: "Open in Paseo",
+      hint: "The agent's own tab",
+      onPress: openAgent,
+    });
+  }
+  if (canFinish) {
+    menuItems.push({
+      key: "restart",
+      icon: "RefreshCw",
+      label: "Restart agent",
+      hint: "For an agent that is stuck or lost",
+      confirm:
+        "Archives this task's agent and starts a new one in the same desk, briefed from the request and the last summary. Workers, worktrees and branches stay.",
+      onPress: handleRestart,
+    });
+  }
+  if (canCancel) {
+    menuItems.push({
+      key: "cancel",
+      icon: "Ban",
+      label: "Cancel task",
+      hint: "Close it without finishing",
+      danger: true,
+      confirm:
+        "Archives this task's agent and workers and removes its clean worktrees. Every branch is kept, and a worktree with uncommitted work is kept and listed.",
+      onPress: handleCancel,
+    });
+  }
+  if (closed || canDeleteFailed) {
+    menuItems.push({
+      key: "delete",
+      icon: "Trash2",
+      label: "Delete task",
+      hint: "Move its folder to the trash",
+      danger: true,
+      confirm: "Moves this task's folder to tasks/.trash/. Git branches are not touched.",
+      onPress: handleDelete,
+    });
+  }
+
   const calloutText =
     task.state === "needs-you"
       ? (task.error ?? summary?.hold ?? task.detail)
@@ -646,10 +729,70 @@ export function TaskPage({
   }
 
   function handleDelete(): void {
-    runAction(remove({ id: taskId }), () => {
+    runAction(remove({ id: taskId }), (res) => {
+      if (res.trashed === null) {
+        refreshAll();
+        setNotice({ tone: "danger", title: "Not deleted: the task still has these", lines: res.blocking });
+        return;
+      }
       void queryClient.invalidateQueries({ queryKey: TASKS_QUERY_KEY });
       toast.show("Task moved to trash.", { variant: "success" });
       onBack();
+    });
+  }
+
+  /** The shared ending of a lifecycle action: say what happened, and list what did not go as planned. */
+  function settle(result: { task: TaskListItem; warnings: string[] }, done: string): void {
+    refreshAll();
+    const lines = [...(result.task.error === null ? [] : [result.task.error]), ...result.warnings];
+    if (lines.length > 0) setNotice({ tone: "warning", title: "Check this", lines });
+    if (result.task.error !== null) return;
+    toast.show(result.task.lifecycle === "queued" ? "Queued: the limit of working tasks is reached." : done, {
+      variant: "success",
+    });
+  }
+
+  function handlePause(): void {
+    runAction(pause({ id: taskId }), (res) => settle(res, "Task paused."));
+  }
+
+  function handleResume(): void {
+    runAction(resume({ id: taskId }), (res) => settle(res, "Task resumed."));
+  }
+
+  function handleReopen(): void {
+    runAction(reopen({ id: taskId }), (res) => settle(res, "Task reopened."));
+  }
+
+  function handleRestart(): void {
+    runAction(restart({ id: taskId }), (res) => settle(res, "A new agent has taken over."));
+  }
+
+  function handleDone(): void {
+    setFinishing(true);
+    runAction(finish({ id: taskId }), (res) => {
+      if (res.done) {
+        settle(res, "Task done.");
+        return;
+      }
+      refreshAll();
+      setNotice({
+        tone: "danger",
+        title: "Not done: this work is unfinished or has not landed",
+        lines: [...res.blocking, ...res.warnings],
+      });
+    });
+  }
+
+  function handleCancel(): void {
+    runAction(cancel({ id: taskId }), (res) => {
+      settle(res, "Task cancelled.");
+      if (res.kept.length === 0) return;
+      setNotice({
+        tone: "warning",
+        title: "Cancelled. These worktrees were kept",
+        lines: [...res.kept.map((entry) => `${entry.path}: ${entry.reasons.join("; ")}`), ...res.warnings],
+      });
     });
   }
 
@@ -1002,6 +1145,22 @@ export function TaskPage({
       </View>
     );
 
+  const noticeCard =
+    notice === null ? null : <TaskNoticeCard theme={theme} notice={notice} onDismiss={() => setNotice(null)} />;
+  const leftover = closed && detail?.remaining !== undefined ? remainingLines(detail.remaining) : [];
+  const remainingCard =
+    leftover.length === 0 ? null : (
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Still here</Text>
+        <Text style={styles.muted}>Delete is refused until these are gone. Nothing here is removed for you.</Text>
+        {leftover.map((line) => (
+          <Text key={line} selectable style={styles.rowText}>
+            {line}
+          </Text>
+        ))}
+      </View>
+    );
+
   const rightStack = [workersCard, channelNotesCard, siblingsCard, filesCard].filter((card) => card !== null);
   const detailsCards = (
     <>
@@ -1034,6 +1193,7 @@ export function TaskPage({
           {filesCard}
         </>
       )}
+      {remainingCard}
       {summaryExtraCard}
       {updatesCard}
     </>
@@ -1083,18 +1243,34 @@ export function TaskPage({
             onPress={handleStart}
           />
         ) : null}
-        {canChangeModel ? (
+        {canPause ? (
+          <IconButton icon="Pause" label="Pause" showLabel theme={theme} disabled={actionBusy} onPress={handlePause} />
+        ) : null}
+        {canResume ? (
+          <IconButton icon="Play" label="Resume" showLabel theme={theme} disabled={actionBusy} onPress={handleResume} />
+        ) : null}
+        {canFinish ? (
           <IconButton
-            icon="Cpu"
-            label="Change model"
-            showLabel={!compact}
+            icon="Check"
+            label={finishing ? "Closing…" : "Done"}
+            showLabel
+            tone="accent"
             theme={theme}
             disabled={actionBusy}
-            onPress={() => setModelModalOpen(true)}
+            onPress={handleDone}
           />
         ) : null}
-        {openAgent === null ? null : (
-          <IconButton icon="ExternalLink" label="Open in Paseo" showLabel={!compact} theme={theme} onPress={openAgent} />
+        {closed ? (
+          <IconButton icon="RotateCcw" label="Reopen" showLabel theme={theme} disabled={actionBusy} onPress={handleReopen} />
+        ) : null}
+        {menuItems.length === 0 ? null : (
+          <IconButton
+            icon="MoreHorizontal"
+            label="Task actions"
+            theme={theme}
+            disabled={actionBusy}
+            onPress={() => setMenuOpen(true)}
+          />
         )}
         {compact ? null : (
           <IconButton icon="X" label="Close task" theme={theme} onPress={onBack} />
@@ -1129,6 +1305,7 @@ export function TaskPage({
                 onPress={() => setOverviewExpanded((current) => !current)}
               />
             </View>
+            {noticeCard}
             {calloutCard}
             {overviewExpanded ? (
               <ScrollView style={styles.embeddedDetailsScroll} contentContainerStyle={styles.embeddedDetailsBody}>
@@ -1159,6 +1336,7 @@ export function TaskPage({
               ) : null}
             </View>
           </View>
+          {noticeCard}
           {calloutCard}
           {detailsCards}
           {agentArchived ? (
@@ -1169,6 +1347,7 @@ export function TaskPage({
         </ScrollView>
       )}
 
+      <TaskMenuModal theme={theme} items={menuItems} open={menuOpen} onOpenChange={setMenuOpen} />
       <TaskFileModal theme={theme} taskId={task.id} file={openFile} onClose={() => setOpenFile(null)} />
       <ChangeTaskModelModal
         theme={theme}

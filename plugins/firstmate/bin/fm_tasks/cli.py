@@ -113,6 +113,12 @@ def build_parser():
     repo = arg("name", help="repository name, as in data/projects.md")
     limit = arg("--limit", type=int, help="tasks working at once; needs --runtime")
     idle = arg("--agents-idle", action="store_true", help="the caller has stopped or quieted the task's agents")
+    used = arg(
+        "--worktree",
+        action="append",
+        default=[],
+        help="a worktree the task used, also checked; may repeat",
+    )
 
     command(top, "init", "make the tasks folder and the general channel", lambda a: channels.init(_store(a)))
     command(top, "check", "report broken records", lambda a: check.run(_store(a)))
@@ -251,24 +257,35 @@ def build_parser():
     )
     command(task, "clear-error", "try again, or dismiss", lambda a: tasks.clear_error(_store(a), a.id), identifier)
     command(task, "pause", "open -> paused (stop its workers first)", lambda a: tasks.pause(_store(a), a.id), identifier)
-    command(task, "resume", "paused -> open", lambda a: tasks.resume(_store(a), a.id), identifier)
+    command(
+        task,
+        "resume",
+        "paused -> open (queued when the limit is reached)",
+        lambda a: tasks.resume(_store(a), a.id, a.limit, _runtime(a), a.relaunch),
+        identifier,
+        limit,
+        runtime,
+        arg("--relaunch", action="store_true", help="it needs a new agent: paused -> starting"),
+    )
     command(
         task,
         "done",
         "close a task whose work has all landed",
-        lambda a: tasks.done(_store(a), _home(a), a.id, a.agents_idle, _runtime(a)),
+        lambda a: tasks.done(_store(a), _home(a), a.id, a.agents_idle, _runtime(a), a.worktree),
         identifier,
         idle,
         runtime,
+        used,
     )
     command(
         task,
         "cancel",
         "close a task, keeping unfinished worktrees and every branch",
-        lambda a: tasks.cancel(_store(a), _home(a), a.id, a.agents_idle, _runtime(a)),
+        lambda a: tasks.cancel(_store(a), _home(a), a.id, a.agents_idle, _runtime(a), a.worktree),
         identifier,
         idle,
         runtime,
+        used,
     )
     command(
         task,
@@ -283,15 +300,17 @@ def build_parser():
         task,
         "delete",
         "move a closed task with no worktrees to the trash",
-        lambda a: tasks.delete(_store(a), _home(a), a.id),
+        lambda a: tasks.delete(_store(a), _home(a), a.id, a.worktree),
         identifier,
+        used,
     )
     command(
         task,
         "work",
         "its worktrees and branches, and what is unfinished",
-        lambda a: tasks.work(_store(a), _home(a), a.id),
+        lambda a: tasks.work(_store(a), _home(a), a.id, a.worktree),
         identifier,
+        used,
     )
     command(
         task,

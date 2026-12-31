@@ -7,22 +7,22 @@
  * because Paseo 0.22.4's plugin client omits `projectless_workspaces` (Trial 2).
  */
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join, resolve } from "node:path";
 
 import { CREW_LABELS, type FirstmateConfig } from "../../shared/fleet";
 import { TaskListItemSchema, type TaskCreatedFrom, type TaskListItem } from "../../shared/tasks";
-import { createProject, renameProject } from "../cli";
+import { createProject, renameProject, stopAgent } from "../cli";
 import { resolveDesksRoot, resolveHome, resolveTasksRoot, updateFirstmateConfig } from "../config";
 import { paseoHome } from "../data-dir";
 import { sendSessionRequest } from "../daemon-session";
-import { sameDirectory } from "../fleet";
+import { listAgents, sameDirectory } from "../fleet";
 import type { PaseoAgent, PaseoApi } from "../host-types";
 import { isMidTurn } from "../mate";
 import { sendWithoutInterrupting } from "../send";
 import { serialized } from "../serialize";
-import { TEMPLATES, readTemplate } from "../templates";
+import { TEMPLATES, message, readTemplate, type TemplatePath } from "../templates";
 import { assertNoAncestorInstructionFiles } from "./ancestors";
 import { TASK_FALLBACK_SYSTEM_PROMPT, seedTaskCharter } from "./charter";
 import { FmTasksError, runFmTasks } from "./command";
@@ -37,8 +37,71 @@ import {
 export const TASKS_PROJECT_NAME = "FirstMate Tasks";
 export const INITIAL_PROMPT_ID_PREFIX = "firstmate-task-initial-";
 export const ACTION_PROMPT_ID_PREFIX = "firstmate-task-action-";
+/** What the plugin says on Pause, Resume and Done; never recorded as the captain's words. */
+export const LIFECYCLE_PROMPT_ID_PREFIX = "firstmate-task-lifecycle-";
 
 const MAX_TITLE_CHARS = 140;
+const MAX_BRIEFING_FILE_CHARS = 20_000;
+const WORKSPACE_PAGE_SIZE = 200;
+
+export interface WorktreeWorkspace {
+  id: string;
+  directory: string;
+}
+
+/** The task's workers, and where Paseo says its worktrees are. */
+export interface TaskFootprint {
+  workers: PaseoAgent[];
+  workspaces: WorktreeWorkspace[];
+  paths: string[];
+}
+
+async function canonicalPath(path: string): Promise<string> {
+  return realpath(path).catch(() => resolve(path));
+}
+
+export async function listTaskWorkspaces(paseo: PaseoApi) {
+  const entries = [];
+  let cursor: string | undefined;
+  do {
+    const page = await paseo.workspaces.list({
+      page: cursor === undefined ? { limit: WORKSPACE_PAGE_SIZE } : { limit: WORKSPACE_PAGE_SIZE, cursor },
+    });
+    entries.push(...page.entries);
+    cursor = page.pageInfo.nextCursor ?? undefined;
+  } while (cursor !== undefined);
+  return entries;
+}
+
+/** Workers ever started for the task, archived ones too. */
+function listTaskWorkers(paseo: PaseoApi, id: string): Promise<PaseoAgent[]> {
+  return listAgents(
+    paseo,
+    { labels: { [CREW_LABELS.role]: CREW_LABELS.taskCrewRole, [CREW_LABELS.task]: id } },
+    { includeArchived: true },
+  );
+}
+
+/**
+ * Where the task's worktrees are as far as Paseo knows: the folders its workers ran in, and the
+ * worktree workspaces named after the task. `fm-tasks` adds what it finds in the clones itself.
+ */
+export async function listTaskFootprint(paseo: PaseoApi, id: string): Promise<TaskFootprint> {
+  const workers = await listTaskWorkers(paseo, id);
+  const named = new RegExp(`^${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(-\\d{1,3})?$`);
+  const workerWorkspaces = new Set(workers.map((agent) => agent.workspaceId).filter(Boolean));
+  const workspaces: WorktreeWorkspace[] = [];
+  for (const entry of await listTaskWorkspaces(paseo)) {
+    if (entry.workspaceKind !== "worktree") continue;
+    if (!named.test(basename(entry.workspaceDirectory)) && !workerWorkspaces.has(entry.id)) continue;
+    workspaces.push({ id: entry.id, directory: await canonicalPath(entry.workspaceDirectory) });
+  }
+  const paths = new Set(workspaces.map((workspace) => workspace.directory));
+  for (const agent of workers) {
+    if (agent.cwd !== "") paths.add(await canonicalPath(agent.cwd));
+  }
+  return { workers, workspaces, paths: [...paths] };
+}
 
 export interface TaskModelSwitcher {
   setModel(agentId: string, modelId: string | null, expectedProvider: string): Promise<void>;
@@ -93,6 +156,18 @@ export interface LaunchHooks {
   markMessageLogged?: (agentId: string, messageId: string) => void;
   collectRuntime?: (paseo: PaseoApi) => Promise<Record<string, unknown>>;
   rootExists?: (tasksRoot: string) => Promise<boolean>;
+  /** Interrupts a running turn; `paseo stop` unless a test stands in. */
+  stopAgent?: (agentId: string) => Promise<void>;
+  /** Paseo's own read-only check of what archiving these workspaces would lose. */
+  inspectArchive?: (workspaceIds: readonly string[]) => Promise<ArchiveInspection[]>;
+  /** How long Done waits for the task agent's final summary before interrupting it. */
+  finalTurnTimeoutMs?: number;
+}
+
+export interface ArchiveInspection {
+  workspaceId: string;
+  warnings: Array<{ code: string; message: string }>;
+  error: string | null;
 }
 
 function cleanSingleLine(text: string): string {
@@ -111,7 +186,7 @@ export function deriveTaskTitle(brief: string, explicitTitle?: string): string {
   return title === "" ? "New task" : title.slice(0, MAX_TITLE_CHARS).trim();
 }
 
-function truncateError(error: unknown): string {
+export function truncateError(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
   const cleaned = cleanSingleLine(raw);
   if (cleaned === "") return "Failed to launch task agent.";
@@ -138,7 +213,7 @@ async function seedDesksIcon(desksRoot: string): Promise<void> {
   }
 }
 
-async function fetchAnyAgent(paseo: PaseoApi, agentId: string): Promise<PaseoAgent | null> {
+export async function fetchAnyAgent(paseo: PaseoApi, agentId: string): Promise<PaseoAgent | null> {
   try {
     const found = await paseo.agents.ref(agentId).refresh();
     return found?.agent ?? null;
@@ -148,7 +223,7 @@ async function fetchAnyAgent(paseo: PaseoApi, agentId: string): Promise<PaseoAge
   }
 }
 
-function isArchived(agent: PaseoAgent): boolean {
+export function isArchived(agent: PaseoAgent): boolean {
   return agent.archivedAt !== null && agent.archivedAt !== undefined;
 }
 
@@ -291,7 +366,7 @@ function latestQueueReason(activity: unknown): string | null {
   return reason;
 }
 
-async function readTaskView(
+export async function readTaskView(
   tasksRoot: string,
   id: string,
   runtime: Record<string, unknown>,
@@ -330,11 +405,11 @@ async function safeRecordAgent(
   await runFmTasks(tasksRoot, args);
 }
 
-async function withTaskLock<T>(tasksRoot: string, fn: () => Promise<T>): Promise<T> {
+export async function withTaskLock<T>(tasksRoot: string, fn: () => Promise<T>): Promise<T> {
   return serialized(`tasks-op:${tasksRoot}`, fn);
 }
 
-async function refreshIndexBestEffort(
+export async function refreshIndexBestEffort(
   paseo: PaseoApi,
   tasksRoot: string,
   collectRuntime: (paseo: PaseoApi) => Promise<Record<string, unknown>>,
@@ -346,7 +421,137 @@ async function refreshIndexBestEffort(
   }
 }
 
-async function launchStartingTaskUnlocked(
+export async function stopTaskTurn(agentId: string, hooks: LaunchHooks): Promise<void> {
+  await (hooks.stopAgent ?? stopAgent)(agentId);
+}
+
+/** Says one of the plugin's lifecycle messages to a task agent, joining a running turn. */
+export async function sendLifecycleMessage(
+  paseo: PaseoApi,
+  agentId: string,
+  template: TemplatePath,
+  hooks: LaunchHooks,
+): Promise<void> {
+  const messageId = `${LIFECYCLE_PROMPT_ID_PREFIX}${randomUUID()}`;
+  hooks.markMessageLogged?.(agentId, messageId);
+  await sendWithoutInterrupting(paseo, agentId, await message(template), { messageId });
+}
+
+/** What git has of a task now, one line each, for a new agent's briefing. */
+async function describeTaskWork(paseo: PaseoApi, tasksRoot: string, home: string, id: string): Promise<string> {
+  try {
+    const paths = await listTaskFootprint(paseo, id)
+      .then((footprint) => footprint.paths)
+      .catch(() => [] as string[]);
+    const work = await runFmTasks(tasksRoot, [
+      "--home",
+      home,
+      "task",
+      "work",
+      id,
+      ...paths.map((path) => `--worktree=${path}`),
+    ]);
+    const worktrees = work.worktrees as Array<{ path: string; branch: string | null; unfinished: string[] }>;
+    const branches = work.branches as Array<{ repo: string; branch: string; unlanded: number }>;
+    const lines = [
+      ...worktrees.map(
+        (entry) =>
+          `- worktree ${entry.path} (${entry.branch ?? "detached HEAD"})${
+            entry.unfinished.length === 0 ? "" : `: ${entry.unfinished.join("; ")}`
+          }`,
+      ),
+      ...branches.map((entry) => `- branch ${entry.branch} in ${entry.repo}: ${entry.unlanded} unlanded commits`),
+    ];
+    return lines.length === 0 ? "None." : lines.join("\n");
+  } catch (error) {
+    return `Could not be read (${truncateError(error)}). Look at the clones and worktrees yourself.`;
+  }
+}
+
+/** The first message of an agent that replaces an earlier one, from the task's own records. */
+async function takeoverPrompt(
+  paseo: PaseoApi,
+  template: TemplatePath,
+  input: { tasksRoot: string; home: string; task: TaskListItem; brief: string },
+): Promise<string> {
+  let summary = "";
+  try {
+    summary = (await readFile(join(input.task.folder, "summary.md"), "utf8")).trim();
+  } catch {
+    // No summary yet.
+  }
+  const clip = (text: string) =>
+    text.length <= MAX_BRIEFING_FILE_CHARS ? text : `${text.slice(0, MAX_BRIEFING_FILE_CHARS)}\n…`;
+  return message(template, {
+    id: input.task.id,
+    brief: clip(input.brief),
+    summary: summary === "" ? "There is none yet." : clip(summary),
+    work: await describeTaskWork(paseo, input.tasksRoot, input.home, input.task.id),
+  });
+}
+
+/** The Reopen or Resume that this launch is carrying out, if it is one: the latest not yet opened. */
+function pendingRelaunch(activity: unknown): "reopen" | "resume" | null {
+  if (!Array.isArray(activity)) return null;
+  let pending: "reopen" | "resume" | null = null;
+  for (const item of activity) {
+    if (typeof item !== "object" || item === null) continue;
+    const record = item as Record<string, unknown>;
+    if (record.type !== "lifecycle") continue;
+    if (record.action === "reopen" || record.action === "resume") pending = record.action;
+    else if (record.action === "open") pending = null;
+  }
+  return pending;
+}
+
+async function readBrief(task: TaskListItem): Promise<string> {
+  const brief = (await readFile(join(task.folder, "brief.md"), "utf8")).trim();
+  if (brief === "") throw new Error(`Task ${task.id} has an empty brief.md.`);
+  return brief;
+}
+
+/** Records a new agent id, then creates the agent with it in the task's desk. */
+async function createRecordedAgent(
+  workspace: Awaited<ReturnType<typeof ensureDeskWorkspace>>,
+  tasksRoot: string,
+  task: TaskListItem,
+  resolved: Awaited<ReturnType<typeof resolveTaskLaunchModel>>,
+  prompt: string,
+  hooks: LaunchHooks,
+): Promise<string> {
+  const agentId = randomUUID();
+  await safeRecordAgent(tasksRoot, task.id, {
+    agentId,
+    workspaceId: workspace.id,
+    provider: resolved.provider,
+    model: resolved.model,
+    modeId: resolved.modeId,
+    thinkingOptionId: resolved.thinkingOptionId,
+  });
+
+  const initialMessageId = `${INITIAL_PROMPT_ID_PREFIX}${task.id}`;
+  hooks.markMessageLogged?.(agentId, initialMessageId);
+  await workspace.agents.create({
+    agentId,
+    title: task.title,
+    labels: {
+      [CREW_LABELS.role]: CREW_LABELS.taskRole,
+      [CREW_LABELS.task]: task.id,
+    },
+    prompt,
+    clientMessageId: initialMessageId,
+    config: {
+      provider: resolved.selection,
+      ...(resolved.modeId === "" ? {} : { modeId: resolved.modeId }),
+      ...(resolved.thinkingOptionId === "" ? {} : { thinkingOptionId: resolved.thinkingOptionId }),
+      ...(resolved.options === undefined ? {} : { options: resolved.options }),
+      systemPrompt: TASK_FALLBACK_SYSTEM_PROMPT,
+    },
+  });
+  return agentId;
+}
+
+export async function launchStartingTaskUnlocked(
   paseo: PaseoApi,
   readConfig: () => Promise<FirstmateConfig>,
   tasksRoot: string,
@@ -362,10 +567,17 @@ async function launchStartingTaskUnlocked(
     await seedTaskCharter(home);
 
     const { task, activity } = await readTaskView(tasksRoot, id, {}, true);
-    const brief = (await readFile(join(task.folder, "brief.md"), "utf8")).trim();
-    if (brief === "") {
-      throw new Error(`Task ${id} has an empty brief.md.`);
-    }
+    const brief = await readBrief(task);
+    const relaunch = pendingRelaunch(activity);
+    const firstPrompt = async () =>
+      relaunch === null
+        ? brief
+        : takeoverPrompt(paseo, relaunch === "reopen" ? TEMPLATES.tasksReopen : TEMPLATES.tasksTakeover, {
+            tasksRoot,
+            home,
+            task,
+            brief,
+          });
 
     const override = latestExplicitModel(activity);
     const resolved = await resolveTaskLaunchModel(paseo, config, override);
@@ -397,7 +609,9 @@ async function launchStartingTaskUnlocked(
       if (!hasUserMessage) {
         const messageId = `${INITIAL_PROMPT_ID_PREFIX}${id}`;
         hooks.markMessageLogged?.(existing.id, messageId);
-        await sendWithoutInterrupting(paseo, existing.id, brief, { messageId });
+        await sendWithoutInterrupting(paseo, existing.id, await firstPrompt(), { messageId });
+      } else if (relaunch === "resume") {
+        await sendLifecycleMessage(paseo, existing.id, TEMPLATES.tasksResume, hooks);
       }
       await runFmTasks(tasksRoot, ["task", "opened", id]);
       return (await readTaskView(tasksRoot, id, await collectRuntime(paseo))).task;
@@ -406,35 +620,7 @@ async function launchStartingTaskUnlocked(
     // Paseo's CreationService permanently claims every attempted agentId even when provider open fails
     // (`agent_id_conflict`). When `fetchAnyAgent` confirms no live agent exists, mint a fresh UUID;
     // `record-agent` moves the previous id to `pastAgentIds`. Live agents are adopted above.
-    const agentId = randomUUID();
-    await safeRecordAgent(tasksRoot, id, {
-      agentId,
-      workspaceId: workspace.id,
-      provider: resolved.provider,
-      model: resolved.model,
-      modeId: resolved.modeId,
-      thinkingOptionId: resolved.thinkingOptionId,
-    });
-
-    const initialMessageId = `${INITIAL_PROMPT_ID_PREFIX}${id}`;
-    hooks.markMessageLogged?.(agentId, initialMessageId);
-    await workspace.agents.create({
-      agentId,
-      title: task.title,
-      labels: {
-        [CREW_LABELS.role]: CREW_LABELS.taskRole,
-        [CREW_LABELS.task]: id,
-      },
-      prompt: brief,
-      clientMessageId: initialMessageId,
-      config: {
-        provider: resolved.selection,
-        ...(resolved.modeId === "" ? {} : { modeId: resolved.modeId }),
-        ...(resolved.thinkingOptionId === "" ? {} : { thinkingOptionId: resolved.thinkingOptionId }),
-        ...(resolved.options === undefined ? {} : { options: resolved.options }),
-        systemPrompt: TASK_FALLBACK_SYSTEM_PROMPT,
-      },
-    });
+    await createRecordedAgent(workspace, tasksRoot, task, resolved, await firstPrompt(), hooks);
 
     await runFmTasks(tasksRoot, ["task", "opened", id]);
   } catch (error) {
@@ -444,6 +630,74 @@ async function launchStartingTaskUnlocked(
     });
   }
   return (await readTaskView(tasksRoot, id, await collectRuntime(paseo))).task;
+}
+
+/**
+ * Restart agent (design §10): archives the task's agent and starts a new one in the same desk,
+ * briefed from the task's records. The model is settled first, so a settings error leaves the
+ * current agent in place. Worker worktrees and branches are not touched.
+ */
+async function restartTaskAgentUnlocked(
+  paseo: PaseoApi,
+  readConfig: () => Promise<FirstmateConfig>,
+  tasksRoot: string,
+  id: string,
+  hooks: LaunchHooks,
+): Promise<TaskListItem> {
+  const collectRuntime = hooks.collectRuntime ?? (async () => ({}));
+  const config = await readConfig();
+  const home = resolveHome(config);
+  const desksRoot = resolveDesksRoot(config);
+  await assertNoAncestorInstructionFiles([tasksRoot, desksRoot, paseoHome()], hooks.userHome);
+  await seedTaskCharter(home);
+
+  const { task, activity } = await readTaskView(tasksRoot, id, {}, true);
+  if (task.lifecycle !== "open" && task.lifecycle !== "paused") {
+    throw new Error(`Cannot restart the agent of a task that is ${task.lifecycle}.`);
+  }
+  const brief = await readBrief(task);
+  const resolved = await resolveTaskLaunchModel(paseo, config, latestExplicitModel(activity));
+  const prompt = await takeoverPrompt(
+    paseo,
+    task.lifecycle === "paused" ? TEMPLATES.tasksTakeoverPaused : TEMPLATES.tasksTakeover,
+    { tasksRoot, home, task, brief },
+  );
+
+  const deskPath = join(desksRoot, id);
+  await writeHereJson(deskPath, { task: id, folder: task.folder, channel: task.channel });
+  const workspace = await ensureDeskWorkspace(paseo, readConfig, desksRoot, deskPath, task.title, task.workspaceId, hooks);
+
+  const old = task.agentId !== null ? await fetchAnyAgent(paseo, task.agentId) : null;
+  if (old !== null && !isArchived(old)) await paseo.agents.ref(old.id).archive();
+  if (task.error !== null) await runFmTasks(tasksRoot, ["task", "clear-error", id]);
+
+  try {
+    const agentId = await createRecordedAgent(workspace, tasksRoot, task, resolved, prompt, hooks);
+    await runFmTasks(tasksRoot, [
+      "task",
+      "log",
+      id,
+      "--type",
+      "restart",
+      "--data",
+      JSON.stringify({ from: task.agentId, to: agentId }),
+    ]);
+  } catch (error) {
+    await runFmTasks(tasksRoot, ["task", "fail", id, "--error", truncateError(error)]);
+  }
+  return (await readTaskView(tasksRoot, id, await collectRuntime(paseo))).task;
+}
+
+export async function restartTaskAgent(
+  paseo: PaseoApi,
+  readConfig: () => Promise<FirstmateConfig>,
+  tasksRoot: string,
+  id: string,
+  hooks: LaunchHooks = {},
+): Promise<TaskListItem> {
+  const task = await withTaskLock(tasksRoot, () => restartTaskAgentUnlocked(paseo, readConfig, tasksRoot, id, hooks));
+  await refreshIndexBestEffort(paseo, tasksRoot, hooks.collectRuntime ?? (async () => ({})));
+  return task;
 }
 
 export async function createTaskAndLaunch(
@@ -577,6 +831,13 @@ export async function retryFailedTask(
     await assertNoAncestorInstructionFiles([tasksRoot, desksRoot, paseoHome()], hooks.userHome);
     const { task } = await readTaskView(tasksRoot, id, await collectRuntime(paseo));
     if (task.lifecycle !== "starting" && task.lifecycle !== "queued") {
+      // A restart that failed leaves an open task with no agent; trying again means making one.
+      if (task.lifecycle === "open" || task.lifecycle === "paused") {
+        const live = task.agentId !== null ? await fetchAnyAgent(paseo, task.agentId) : null;
+        if (live === null || isArchived(live)) {
+          return restartTaskAgentUnlocked(paseo, readConfig, tasksRoot, id, hooks);
+        }
+      }
       await runFmTasks(tasksRoot, ["task", "clear-error", id]);
       return (await readTaskView(tasksRoot, id, await collectRuntime(paseo))).task;
     }

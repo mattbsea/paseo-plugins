@@ -9,6 +9,14 @@ const mockState = vi.hoisted(() => ({
   detail: null as TaskDetail | null,
   calls: [] as Array<[string, unknown]>,
   rpc: (() => ({})) as (name: string, input: unknown) => unknown,
+  replies: {} as Record<string, unknown>,
+  paseo: {
+    providers: {
+      listAvailable: async () => ({ providers: [{ provider: "claude", available: true }] }),
+      listModels: async () => ({ models: [{ id: "claude-sonnet-4-5", label: "Sonnet", isSelectable: true }] }),
+      listModes: async () => ({ modes: [{ id: "bypassPermissions", label: "Bypass" }] }),
+    },
+  },
   display: {
     status: "ready",
     revision: 1,
@@ -32,15 +40,11 @@ vi.mock("react-native", () => {
 
 vi.mock("@getpaseo/plugin/client", () => ({
   openExternalUrl: async () => {},
-  usePaseo: () => ({
-    providers: {
-      listAvailable: async () => ({ providers: [{ provider: "claude", available: true }] }),
-      listModels: async () => ({ models: [{ id: "claude-sonnet-4-5", label: "Sonnet", isSelectable: true }] }),
-      listModes: async () => ({ modes: [{ id: "bypassPermissions", label: "Bypass" }] }),
-    },
-  }),
+  // Stable, as the host's is: a new object per render would reload the model list forever.
+  usePaseo: () => mockState.paseo,
   useRpc: (definition: { name: string }) => async (input: unknown) => {
     mockState.calls.push([definition.name, input]);
+    if (Object.hasOwn(mockState.replies, definition.name)) return mockState.replies[definition.name];
     return mockState.rpc(definition.name, input);
   },
   useSettings: () => mockState.display,
@@ -132,11 +136,18 @@ function collectText(node: unknown): string {
   return (el.children ?? []).map(collectText).join("").replace(/\s+/g, " ");
 }
 
+function button(tree: ReturnType<typeof create>, label: string) {
+  return tree.root
+    .findAllByType("Pressable" as never)
+    .find((node) => node.props.accessibilityLabel === label);
+}
+
 beforeEach(() => {
   mockState.overview = null;
   mockState.detail = null;
   mockState.calls = [];
   mockState.rpc = () => ({});
+  mockState.replies = {};
 });
 
 describe("Tasks pure formatting and grouping", () => {
@@ -411,11 +422,16 @@ describe("TasksScreen", () => {
     expect(text).toContain("needs input");
     expect(text).toContain("report.md");
     expect(text).toContain("brief.md");
-    expect(text).toContain("Change model");
-    expect(text).toContain("Open in Paseo");
     expect(text).toContain("Later");
     expect(text).toContain("Add");
     expect(tree.root.findAllByType("AgentChat" as never)).toHaveLength(1);
+
+    // Change model and Open in Paseo sit behind the header's `⋯`.
+    act(() => {
+      button(tree, "Task actions")!.props.onPress();
+    });
+    expect(button(tree, "Change model")).toBeDefined();
+    expect(button(tree, "Open in Paseo")).toBeDefined();
 
     // Click report.md -> opens read-only Modal for workers/timer-check/report.md
     const reportBtn = tree.root.findAllByType("Pressable" as never).find(
@@ -633,6 +649,7 @@ describe("TasksScreen", () => {
     expect(text).toContain("Channel notes · Garden");
     expect(text).toContain("Tap timer is on outlet 2.");
   });
+
   it("offers Nudge on a stalled task only, and says why task pull requests are not watched", async () => {
     const stalled = task("t-stall", "garden", "Order the drip line", { state: "waiting", detail: "stalled", stalled: true });
     mockState.overview = {
@@ -680,6 +697,134 @@ describe("TasksScreen", () => {
 
     mockState.detail = { ...mockState.detail, task: { ...stalled, detail: "Busy.", stalled: false } };
     expect(nudgeButtons(render())).toEqual([]);
+  });
+
+  describe("lifecycle controls", () => {
+    function renderTaskPage(current: TaskListItem, detail: Partial<TaskDetail> = {}, compact = false) {
+      mockState.overview = { ...sampleOverview, tasks: [current] };
+      mockState.detail = {
+        task: current,
+        brief: "Water the raised beds.",
+        steps: [],
+        updates: [],
+        files: [],
+        workers: [],
+        agentArchived: false,
+        ...detail,
+      };
+      let tree!: ReturnType<typeof create>;
+      act(() => {
+        tree = create(
+          createElement(TasksScreen, {
+            theme: THEME,
+            layout: { compact, platform: "web" },
+            params: { id: current.id },
+            openScreen() {},
+            navigation: { openAgent() {}, openWorkspace() {} },
+          } as never),
+        );
+      });
+      return tree;
+    }
+
+    const HEADER = ["Start", "Pause", "Resume", "Done", "Reopen"];
+    const MENU = ["Change model", "Restart agent", "Cancel task", "Delete task"];
+
+    it("offers the buttons that fit each lifecycle, wide and compact", () => {
+      const expected = {
+        queued: { header: ["Start"], menu: ["Change model", "Cancel task"] },
+        open: { header: ["Pause", "Done"], menu: ["Change model", "Restart agent", "Cancel task"] },
+        paused: { header: ["Resume", "Done"], menu: ["Change model", "Restart agent", "Cancel task"] },
+        done: { header: ["Reopen"], menu: ["Delete task"] },
+        cancelled: { header: ["Reopen"], menu: ["Delete task"] },
+      } as const;
+      for (const compact of [false, true]) {
+        for (const [lifecycle, want] of Object.entries(expected)) {
+          const current = task("t-l", "garden", "A task", {
+            lifecycle: lifecycle as TaskListItem["lifecycle"],
+            state: "waiting",
+          });
+          const tree = renderTaskPage(current, {}, compact);
+          expect([lifecycle, HEADER.filter((label) => button(tree, label))]).toEqual([lifecycle, want.header]);
+          act(() => {
+            button(tree, "Task actions")!.props.onPress();
+          });
+          expect([lifecycle, MENU.filter((label) => button(tree, label))]).toEqual([lifecycle, want.menu]);
+          act(() => tree.unmount());
+        }
+      }
+    });
+
+    it("asks before Cancel, and lists what Cancel kept", async () => {
+      const current = task("t-c", "garden", "A task");
+      mockState.replies["firstmate.tasks.cancel"] = {
+        task: { ...current, lifecycle: "cancelled" },
+        kept: [{ path: "/w/t-c", reasons: ["uncommitted changes: notes.txt"] }],
+        warnings: [],
+      };
+      const tree = renderTaskPage(current);
+      act(() => {
+        button(tree, "Task actions")!.props.onPress();
+      });
+      act(() => {
+        button(tree, "Cancel task")!.props.onPress();
+      });
+      expect(mockState.calls).toEqual([]);
+      expect(collectText(tree.toJSON())).toContain("Every branch is kept");
+      await act(async () => {
+        button(tree, "Cancel task")!.props.onPress();
+      });
+      expect(mockState.calls).toEqual([["firstmate.tasks.cancel", { id: "t-c" }]]);
+      expect(collectText(tree.toJSON())).toContain("/w/t-c: uncommitted changes: notes.txt");
+    });
+
+    it("lists every reason Done was refused until it is dismissed", async () => {
+      const current = task("t-d", "garden", "A task");
+      mockState.replies["firstmate.tasks.done"] = {
+        task: current,
+        done: false,
+        blocking: ["/w/t-d: uncommitted changes: a.txt", "app task/t-d: 2 unlanded commits"],
+        warnings: [],
+      };
+      const tree = renderTaskPage(current);
+      await act(async () => {
+        button(tree, "Done")!.props.onPress();
+      });
+      const text = collectText(tree.toJSON());
+      expect(text).toContain("Not done");
+      expect(text).toContain("/w/t-d: uncommitted changes: a.txt");
+      expect(text).toContain("app task/t-d: 2 unlanded commits");
+      act(() => {
+        button(tree, "Dismiss")!.props.onPress();
+      });
+      expect(collectText(tree.toJSON())).not.toContain("Not done");
+    });
+
+    it("shows what a cancelled task still has, and why it cannot be deleted", async () => {
+      const current = task("t-k", "garden", "A task", { lifecycle: "cancelled", state: "cancelled" });
+      mockState.replies["firstmate.tasks.delete"] = {
+        id: "t-k",
+        trashed: null,
+        blocking: ["/w/t-k: the worktree is still there"],
+      };
+      const tree = renderTaskPage(current, {
+        remaining: {
+          worktrees: [{ path: "/w/t-k", branch: "task/t-k", reasons: ["uncommitted changes: a.txt"] }],
+          workers: [],
+        },
+      });
+      expect(collectText(tree.toJSON())).toContain("/w/t-k (task/t-k): uncommitted changes: a.txt");
+      act(() => {
+        button(tree, "Task actions")!.props.onPress();
+      });
+      act(() => {
+        button(tree, "Delete task")!.props.onPress();
+      });
+      await act(async () => {
+        button(tree, "Delete task")!.props.onPress();
+      });
+      expect(collectText(tree.toJSON())).toContain("Not deleted");
+    });
   });
 });
 

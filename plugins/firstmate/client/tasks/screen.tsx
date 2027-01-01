@@ -7,6 +7,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc, useSettings, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/react-native";
+import { AgentChat } from "@getpaseo/plugin/client/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, Text, View } from "react-native";
@@ -14,6 +15,7 @@ import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { displaySettings } from "../../shared/settings";
 import { createTask, initTasks, setChannelArchived, type Channel, type TaskListItem } from "../../shared/tasks";
 import { hostHasAgentChat } from "../host-chat";
+import { focusComposerInside } from "../web";
 import { useKeyboardOverlap } from "../keyboard";
 import { isSendKey, type WebKeyPressEvent } from "../keys";
 import { FONT_SIZE, lineHeightFor } from "../type-scale";
@@ -420,6 +422,55 @@ function ChannelSection({
   );
 }
 
+/**
+ * `AgentChat` fills its parent: the transcript takes the leftover and Paseo's composer sits at the
+ * bottom. This height leaves that composer (its field and its own control row) fully on screen.
+ */
+const ADD_TASK_CHAT_HEIGHT = 220;
+const ADD_TASK_CHAT_ID = "firstmate-add-task-chat";
+
+/**
+ * `AgentChat` does not take focus on mount and has no focus prop. On the web the composer node
+ * can be focused in the bar. `useComposers().focus()` opens the agent's tab when the embed has
+ * not claimed the pane, which leaves Tasks, so other platforms wait for a tap in the embed.
+ */
+function FocusAddTaskChat({ agentId }: { agentId: string }) {
+  const focusedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (Platform.OS !== "web" || focusedFor.current === agentId) return;
+    let stopped = false;
+    let retry: ReturnType<typeof setInterval> | undefined;
+    const tryInPlace = () => {
+      if (stopped || focusedFor.current === agentId) return;
+      if (!focusComposerInside(ADD_TASK_CHAT_ID)) return;
+      focusedFor.current = agentId;
+      if (retry) clearInterval(retry);
+    };
+    tryInPlace();
+    retry = setInterval(tryInPlace, 50);
+    const giveUp = setTimeout(() => {
+      if (retry) clearInterval(retry);
+    }, 2000);
+    return () => {
+      stopped = true;
+      clearInterval(retry);
+      clearTimeout(giveUp);
+    };
+  }, [agentId]);
+  return null;
+}
+
+function createdTask(value: unknown): TaskListItem {
+  if (typeof value !== "object" || value === null || !("task" in value)) {
+    throw new Error("The chat did not start.");
+  }
+  const task = (value as { task: unknown }).task;
+  if (typeof task !== "object" || task === null || !("id" in task)) {
+    throw new Error("The chat did not start.");
+  }
+  return task as TaskListItem;
+}
+
 function AddTaskBar({
   theme,
   compact,
@@ -427,6 +478,7 @@ function AddTaskBar({
   activeChannels,
   defaultChannelSlug,
   atLimit,
+  selectedTaskId,
   onCreated,
 }: {
   theme: PluginTheme;
@@ -435,7 +487,8 @@ function AddTaskBar({
   activeChannels: readonly Channel[];
   defaultChannelSlug: string;
   atLimit: boolean;
-  onCreated: (task: TaskListItem) => void;
+  selectedTaskId: string | null;
+  onCreated: (task: TaskListItem, hostingChat: boolean) => void;
 }) {
   const create = useRpc(createTask);
   const toast = useToast();
@@ -444,6 +497,10 @@ function AddTaskBar({
   const [channelSlug, setChannelSlug] = useState(defaultChannelSlug);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [hostError, setHostError] = useState<string | null>(null);
+  const [composer, setComposer] = useState<{ id: string; agentId: string } | null>(null);
+  const startPending = useRef(false);
 
   useEffect(() => {
     setChannelSlug(defaultChannelSlug);
@@ -459,28 +516,75 @@ function AddTaskBar({
     selectedChannel?.name ?? (effectiveChannel === GENERAL_CHANNEL_SLUG ? "General" : effectiveChannel);
   // A queued task has no agent, so no chat to write in yet; an older host has no chat to embed.
   const writes = !hostHasAgentChat || later || atLimit;
-  const canAdd = !submitting && (!writes || draft.trim() !== "");
+  // Once this task is open in the detail pane, that pane's chat is the composer. Dropping it
+  // here in the same render avoids two AgentChats for one agent.
+  const hosted = composer !== null && composer.id !== selectedTaskId ? composer : null;
+  const canAdd = !submitting && !starting && (writes ? draft.trim() !== "" : hostError !== null);
   const colors = theme.colors;
 
+  useEffect(() => {
+    if (composer && selectedTaskId === composer.id) setComposer(null);
+  }, [composer, selectedTaskId]);
+
+  // The resting bar is the host composer. AgentChat needs an agent, so a task that starts now
+  // is created once when this bar is shown. A second create waits until that chat is no longer hosted.
+  useEffect(() => {
+    if (writes || composer !== null || hostError !== null || startPending.current) return;
+    startPending.current = true;
+    setStarting(true);
+    const channel = effectiveChannel;
+    void create({ channel, awaitBrief: true, brief: "", later: false, from: "screen" })
+      .then((value) => {
+        const task = createdTask(value);
+        const agentId = task.agentId;
+        const hostingChat = agentId !== null && task.error === null;
+        if (hostingChat && agentId !== null) {
+          setComposer({ id: task.id, agentId });
+          setHostError(null);
+        } else {
+          const message =
+            task.error !== null ? `Task created, failed to start: ${task.error}` : "The chat did not start.";
+          setHostError(message);
+          toast.show(message, { variant: "warning" });
+        }
+        // Stay on Tasks. Selecting would replace this bar with the detail chat.
+        onCreated(task, true);
+      })
+      .catch((caught: unknown) => {
+        const message = errorText(caught);
+        setHostError(message);
+        toast.error(message);
+      })
+      .finally(() => {
+        startPending.current = false;
+        setStarting(false);
+      });
+  }, [writes, composer, hostError, effectiveChannel, create, onCreated, toast]);
+
   function submit(): void {
+    if (submitting || starting) return;
+    if (!writes) {
+      if (hostError !== null) setHostError(null);
+      return;
+    }
     const brief = draft.trim();
-    if ((writes && brief === "") || submitting) return;
+    if (brief === "") return;
     setSubmitting(true);
     create(
-      writes
-        ? { channel: effectiveChannel, brief, later, from: "screen" }
-        : { channel: effectiveChannel, awaitBrief: true, brief: "", later: false, from: "screen" },
+      { channel: effectiveChannel, brief, later, from: "screen" },
     )
       .then(({ task }) => {
         // Words typed before the box was hidden are kept for the next task that needs it.
         if (writes) setDraft("");
         setLater(false);
+        const hostingChat = !writes && task.agentId !== null && task.error === null;
+        if (hostingChat && task.agentId !== null) setComposer({ id: task.id, agentId: task.agentId });
         if (task.error !== null) {
           toast.show(`Task created, failed to start: ${task.error}`, { variant: "warning" });
         } else if (task.lifecycle === "queued") {
           toast.show(later ? "Task queued for later." : "Task queued (limit reached).", { variant: "info" });
         }
-        onCreated(task);
+        onCreated(task, hostingChat);
       })
       .catch((caught: unknown) => toast.error(errorText(caught)))
       .finally(() => setSubmitting(false));
@@ -492,54 +596,57 @@ function AddTaskBar({
         marginHorizontal: compact || narrow ? 14 : 24,
         marginTop: 8,
         marginBottom: compact ? 14 : 16,
-        borderWidth: 1,
-        borderColor: colors.border,
-        borderRadius: 14,
-        backgroundColor: colors.surface1,
-        paddingHorizontal: 14,
-        paddingVertical: 10,
         gap: 8,
         flexShrink: 0,
       }}
     >
       {writes ? (
-        <TextInput
-          value={draft}
-          onChangeText={setDraft}
-          placeholder="Add a task…"
-          placeholderTextColor={colors.foregroundMuted}
-          accessibilityLabel="Add a task"
-          multiline
-          editable={!submitting}
-          onKeyPress={
-            Platform.OS === "web" && !compact
-              ? (event: WebKeyPressEvent) => {
-                  if (!isSendKey(event.nativeEvent)) return;
-                  event.preventDefault();
-                  submit();
-                }
-              : undefined
-          }
-          style={{
-            color: colors.foreground,
-            fontSize: FONT_SIZE.body,
-            minHeight: 24,
-            maxHeight: 96,
-            padding: 0,
-          }}
-        />
+        <>
+          <TextInput
+            value={draft}
+            onChangeText={setDraft}
+            placeholder="Add a task…"
+            placeholderTextColor={colors.foregroundMuted}
+            accessibilityLabel="Add a task"
+            multiline
+            editable={!submitting}
+            onKeyPress={
+              Platform.OS === "web" && !compact
+                ? (event: WebKeyPressEvent) => {
+                    if (!isSendKey(event.nativeEvent)) return;
+                    event.preventDefault();
+                    submit();
+                  }
+                : undefined
+            }
+            style={{
+              color: colors.foreground,
+              fontSize: FONT_SIZE.body,
+              minHeight: 24,
+              maxHeight: 96,
+              padding: 0,
+            }}
+          />
+          {hostHasAgentChat ? (
+            <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.caption }}>
+              {later
+                ? "A queued task has no chat yet, so write it here."
+                : "The limit of tasks working at once is reached, so write it here and it is queued."}
+            </Text>
+          ) : null}
+        </>
+      ) : hosted ? (
+        // The host draws the rounded field and its + / model / status / mic / send row.
+        // Channel, Later, and Add stay siblings of this slot, not children of it.
+        <View testID="firstmate-add-task-chat-slot" style={{ height: ADD_TASK_CHAT_HEIGHT }}>
+          <AgentChat agentId={hosted.agentId} testID={ADD_TASK_CHAT_ID} />
+          <FocusAddTaskChat agentId={hosted.agentId} />
+        </View>
+      ) : hostError !== null ? (
+        <Banner theme={theme} tone="danger" text={hostError} />
       ) : (
-        <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.body }}>
-          Add a task: it opens the new task's chat, and your first message there is what it does.
-        </Text>
+        <View testID="firstmate-add-task-chat-slot" style={{ height: ADD_TASK_CHAT_HEIGHT }} />
       )}
-      {hostHasAgentChat && writes ? (
-        <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.caption }}>
-          {later
-            ? "A queued task has no chat yet, so write it here."
-            : "The limit of tasks working at once is reached, so write it here and it is queued."}
-        </Text>
-      ) : null}
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         <Pressable
           accessibilityRole="button"
@@ -1242,9 +1349,11 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
           narrow={showSplit}
           activeChannels={grouped.activeChannels}
           defaultChannelSlug={viewedChannelSlug}
-          onCreated={(created) => {
+          selectedTaskId={selectedTaskId}
+          onCreated={(created, hostingChat) => {
             refresh();
-            selectTask(created.id);
+            // Selecting would mount the detail AgentChat beside this bar's chat.
+            if (!hostingChat) selectTask(created.id);
           }}
         />
       ) : null}

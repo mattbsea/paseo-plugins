@@ -291,3 +291,34 @@ export function receiveFiles(
   listeners.forEach(([type, listener]) => element.addEventListener?.(type, listener));
   return () => listeners.forEach(([type, listener]) => element.removeEventListener?.(type, listener));
 }
+
+/**
+ * Puts the cursor in the host composer drawn inside `testID`. `AgentChat` has no focus prop
+ * and does not take focus on mount; on the web the composer is a textarea we can focus in
+ * place. Native has no handle on that input, so this is a no-op there.
+ */
+export function focusComposerInside(testID: string): boolean {
+  if (Platform.OS !== "web" || !/^[A-Za-z0-9-]+$/.test(testID)) return false;
+  const document = (globalThis as { document?: { querySelector?: (selector: string) => unknown } }).document;
+  if (typeof document?.querySelector !== "function") return false;
+  const root = document.querySelector(`[data-testid="${testID}"]`);
+  if (typeof root !== "object" || root === null) return false;
+  const query = Reflect.get(root, "querySelector");
+  const marked = typeof query === "function" ? query.call(root, "[data-composer-input]") : null;
+  const target = focusableComposerNode(marked) ?? focusableComposerNode(query?.call(root, "textarea, input"));
+  if (target === null) return false;
+  target.focus();
+  return true;
+}
+
+function focusableComposerNode(node: unknown): { focus(): void } | null {
+  if (typeof node !== "object" || node === null) return null;
+  const tag = Reflect.get(node, "tagName");
+  const focus = Reflect.get(node, "focus");
+  if (typeof tag === "string" && tag !== "TEXTAREA" && tag !== "INPUT") {
+    const query = Reflect.get(node, "querySelector");
+    if (typeof query === "function") return focusableComposerNode(query.call(node, "textarea, input"));
+  }
+  if (typeof focus !== "function") return null;
+  return { focus: () => focus.call(node) };
+}

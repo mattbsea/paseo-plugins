@@ -1026,7 +1026,10 @@ describe("TasksScreen", () => {
       await act(async () => {
         button(tree, "Move")!.props.onPress();
       });
-      expect(mockState.calls).toEqual([["firstmate.tasks.move", { id: "t-m", to: "general" }]]);
+      expect(mockState.calls).toEqual([
+        ["firstmate.tasks.create", { channel: "general", awaitBrief: true, brief: "", later: false, from: "screen" }],
+        ["firstmate.tasks.move", { id: "t-m", to: "general" }],
+      ]);
     });
 
     it("asks before Cancel, and lists what Cancel kept", async () => {
@@ -1043,12 +1046,17 @@ describe("TasksScreen", () => {
       act(() => {
         button(tree, "Cancel task")!.props.onPress();
       });
-      expect(mockState.calls).toEqual([]);
+      expect(mockState.calls).toEqual([
+        ["firstmate.tasks.create", { channel: "general", awaitBrief: true, brief: "", later: false, from: "screen" }],
+      ]);
       expect(collectText(tree.toJSON())).toContain("Every branch is kept");
       await act(async () => {
         button(tree, "Cancel task")!.props.onPress();
       });
-      expect(mockState.calls).toEqual([["firstmate.tasks.cancel", { id: "t-c" }]]);
+      expect(mockState.calls).toEqual([
+        ["firstmate.tasks.create", { channel: "general", awaitBrief: true, brief: "", later: false, from: "screen" }],
+        ["firstmate.tasks.cancel", { id: "t-c" }],
+      ]);
       expect(collectText(tree.toJSON())).toContain("/w/t-c: uncommitted changes: notes.txt");
     });
 
@@ -1195,9 +1203,13 @@ describe("Suggested and Scheduled on the Tasks list", () => {
     await press(render(), `Start a task: ${suggestion.label}`);
     expect(mockState.calls[0]).toEqual([
       "firstmate.tasks.create",
+      { channel: "general", awaitBrief: true, brief: "", later: false, from: "screen" },
+    ]);
+    expect(mockState.calls[1]).toEqual([
+      "firstmate.tasks.create",
       { channel: "general", title: suggestion.label, brief: suggestion.prompt, later: false, from: "suggestion" },
     ]);
-    expect(mockState.calls[1]).toEqual(["firstmate.suggestion.remove", suggestion]);
+    expect(mockState.calls[2]).toEqual(["firstmate.suggestion.remove", suggestion]);
   });
 
   it("keeps the suggestion when the task cannot be made", async () => {
@@ -1206,21 +1218,27 @@ describe("Suggested and Scheduled on the Tasks list", () => {
       throw new Error("channel general is archived");
     };
     await press(render(), `Start a task: ${suggestion.label}`);
-    expect(names()).toEqual(["firstmate.tasks.create"]);
+    expect(names()).toEqual(["firstmate.tasks.create", "firstmate.tasks.create"]);
   });
 
   it("dismisses without creating a task", async () => {
     mockState.overview = overview;
     mockState.rpc = () => ({ suggestions: [] });
     await press(render(), `Dismiss suggestion: ${suggestion.label}`);
-    expect(mockState.calls).toEqual([["firstmate.suggestion.remove", suggestion]]);
+    expect(mockState.calls).toEqual([
+      ["firstmate.tasks.create", { channel: "general", awaitBrief: true, brief: "", later: false, from: "screen" }],
+      ["firstmate.suggestion.remove", suggestion],
+    ]);
   });
 
   it("switches a watch off through the board's own RPC, at once", async () => {
     mockState.overview = overview;
     const tree = render();
     await press(tree, "Check the backups ran is on; switch it off");
-    expect(mockState.calls).toEqual([["firstmate.watch.toggle", { name: "backups", enabled: false }]]);
+    expect(mockState.calls).toEqual([
+      ["firstmate.tasks.create", { channel: "general", awaitBrief: true, brief: "", later: false, from: "screen" }],
+      ["firstmate.watch.toggle", { name: "backups", enabled: false }],
+    ]);
     expect(collectText(tree.toJSON())).toContain("Off · In General");
   });
 
@@ -1898,10 +1916,10 @@ describe("TaskPage decision options", () => {
 });
 
 describe("Add a task opens the chat", () => {
-  const screen = (overview: TasksOverview) => {
+  const screen = async (overview: TasksOverview) => {
     mockState.overview = overview;
     let tree!: ReturnType<typeof create>;
-    act(() => {
+    await act(async () => {
       tree = create(
         createElement(TasksScreen, { theme: THEME, layout: { compact: true, platform: "ios" }, params: {}, openScreen() {} } as never),
       );
@@ -1921,22 +1939,16 @@ describe("Add a task opens the chat", () => {
     scheduled: [],
   };
   const addButton = (tree: ReturnType<typeof create>) => button(tree, "Add")!;
+  const created = task("new-task-a1b2", "general", "New task", { agentId: "agent-new", awaitingBrief: true });
+  const createPayload = ["firstmate.tasks.create", { channel: "general", awaitBrief: true, brief: "", later: false, from: "screen" }] as const;
 
-  it("creates the task from Add and puts AgentChat in the bar", async () => {
-    const tree = screen(overview);
+  it("creates the task when the bar is shown and puts AgentChat in the bar", async () => {
+    mockState.replies["firstmate.tasks.create"] = { task: created };
+    const tree = await screen(overview);
     expect(collectText(tree.toJSON())).not.toContain("it opens the new task's chat");
     expect(collectText(tree.toJSON())).not.toContain("Add a task…");
     expect(tree.root.findAllByType("TextInput" as never)).toHaveLength(0);
-    expect(tree.root.findAllByType("AgentChat" as never)).toHaveLength(0);
-    const created = task("new-task-a1b2", "general", "New task", { agentId: "agent-new", awaitingBrief: true });
-    mockState.replies["firstmate.tasks.create"] = { task: created };
-    await act(async () => {
-      addButton(tree).props.onPress();
-    });
-    expect(mockState.calls).toContainEqual([
-      "firstmate.tasks.create",
-      { channel: "general", awaitBrief: true, brief: "", later: false, from: "screen" },
-    ]);
+    expect(mockState.calls.filter(([name]) => name === "firstmate.tasks.create")).toEqual([createPayload]);
     const chats = tree.root.findAllByType("AgentChat" as never);
     expect(chats).toHaveLength(1);
     expect(chats[0]?.props.agentId).toBe("agent-new");
@@ -1946,33 +1958,76 @@ describe("Add a task opens the chat", () => {
     expect(slot.findAll((node) => node.props.accessibilityLabel === "Queue for later")).toHaveLength(0);
     expect(slot.findAll((node) => node.props.accessibilityLabel === "Add")).toHaveLength(0);
     expect(button(tree, "Queue for later")).toBeDefined();
-    expect(mockState.focusCalls).toEqual(["agent-new"]);
+    expect(mockState.focusCalls).toEqual([]);
     act(() => tree.unmount());
   });
 
-  it("creates the task from a tap on the composer slot", async () => {
-    const tree = screen(overview);
-    const created = task("new-task-a1b2", "general", "New task", { agentId: "agent-new", awaitingBrief: true });
+  it("does not create a second task while that chat is hosted", async () => {
+    mockState.replies["firstmate.tasks.create"] = { task: created };
+    const tree = await screen(overview);
+    await act(async () => {
+      tree.update(
+        createElement(TasksScreen, { theme: THEME, layout: { compact: true, platform: "ios" }, params: {}, openScreen() {} } as never),
+      );
+      addButton(tree).props.onPress();
+    });
+    expect(mockState.calls.filter(([name]) => name === "firstmate.tasks.create")).toEqual([createPayload]);
+    expect(tree.root.findAllByType("AgentChat" as never)).toHaveLength(1);
+    act(() => tree.unmount());
+  });
+
+  it("shows the error when the chat cannot be started", async () => {
+    mockState.rpc = () => {
+      throw new Error("Request failed: desk offline requestType=plugin.rpc.invoke.request code=handler_error");
+    };
+    const tree = await screen(overview);
+    expect(tree.root.findAllByType("AgentChat" as never)).toHaveLength(0);
+    expect(collectText(tree.toJSON())).toContain("desk offline");
     mockState.replies["firstmate.tasks.create"] = { task: created };
     await act(async () => {
-      button(tree, "Add a task")!.props.onPress();
+      addButton(tree).props.onPress();
     });
-    expect(mockState.calls).toContainEqual([
-      "firstmate.tasks.create",
-      { channel: "general", awaitBrief: true, brief: "", later: false, from: "screen" },
-    ]);
     expect(tree.root.findAllByType("AgentChat" as never)).toHaveLength(1);
-    expect(tree.root.findAllByType("TextInput" as never)).toHaveLength(0);
+    expect(mockState.calls.filter(([name]) => name === "firstmate.tasks.create")).toHaveLength(2);
     act(() => tree.unmount());
   });
 
-  it("drops the bar chat once that task is selected so only the detail chat is mounted", async () => {
-    const created = task("new-task-a1b2", "general", "New task", { agentId: "agent-new", awaitingBrief: true });
-    mockState.overview = { ...overview, tasks: [created] };
+  it("focuses the embed on the web and does not open the agent tab", async () => {
+    const previous = Platform.OS;
+    (Platform as { OS: string }).OS = "web";
+    const focus = vi.fn();
+    const input = { tagName: "TEXTAREA", focus };
+    vi.stubGlobal("document", {
+      querySelector(selector: string) {
+        return selector === '[data-testid="firstmate-add-task-chat"]'
+          ? { querySelector: () => input }
+          : null;
+      },
+    });
     mockState.replies["firstmate.tasks.create"] = { task: created };
+    try {
+      const tree = await screen(overview);
+      expect(focus).toHaveBeenCalled();
+      expect(mockState.focusCalls).toEqual([]);
+      act(() => tree.unmount());
+    } finally {
+      (Platform as { OS: string }).OS = previous;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("drops the bar chat for that agent once the task is selected", async () => {
+    const next = task("next-task-c3d4", "general", "Next task", { agentId: "agent-next", awaitingBrief: true });
+    mockState.overview = { ...overview, tasks: [created] };
     mockState.detail = { task: created, brief: "", steps: [], updates: [], files: [], workers: [] } as never;
+    let createdCount = 0;
+    mockState.rpc = (name) => {
+      if (name !== "firstmate.tasks.create") return {};
+      createdCount += 1;
+      return { task: createdCount === 1 ? created : next };
+    };
     let tree!: ReturnType<typeof create>;
-    act(() => {
+    await act(async () => {
       tree = create(
         createElement(TasksScreen, {
           theme: THEME,
@@ -1982,10 +2037,7 @@ describe("Add a task opens the chat", () => {
         } as never),
       );
     });
-    await act(async () => {
-      button(tree, "Add a task")!.props.onPress();
-    });
-    expect(tree.root.findAll((node) => node.type === ("AgentChat" as never) && node.props.testID === "firstmate-add-task-chat")).toHaveLength(1);
+    expect(tree.root.findAll((node) => node.type === ("AgentChat" as never) && node.props.agentId === "agent-new")).toHaveLength(1);
     await act(async () => {
       tree.update(
         createElement(TasksScreen, {
@@ -1997,25 +2049,32 @@ describe("Add a task opens the chat", () => {
       );
     });
     const chats = tree.root.findAllByType("AgentChat" as never);
-    expect(chats).toHaveLength(1);
-    expect(chats[0]?.props.testID).toBe("firstmate-task-chat");
-    expect(chats[0]?.props.agentId).toBe("agent-new");
+    const bar = chats.find((node) => node.props.testID === "firstmate-add-task-chat");
+    const detail = chats.find((node) => node.props.testID === "firstmate-task-chat");
+    expect(bar?.props.agentId).toBe("agent-next");
+    expect(detail?.props.agentId).toBe("agent-new");
+    expect(chats.filter((node) => node.props.agentId === "agent-new")).toHaveLength(1);
     act(() => tree.unmount());
   });
 
-  it("keeps the text box for Later", () => {
-    const tree = screen(overview);
-    act(() => {
+  it("keeps the text box for Later", async () => {
+    mockState.replies["firstmate.tasks.create"] = { task: created };
+    const tree = await screen(overview);
+    expect(tree.root.findAllByType("AgentChat" as never)).toHaveLength(1);
+    await act(async () => {
       button(tree, "Queue for later")!.props.onPress();
     });
     expect(tree.root.findAllByType("TextInput" as never)).toHaveLength(1);
+    expect(tree.root.findAllByType("AgentChat" as never)).toHaveLength(0);
     expect(collectText(tree.toJSON())).toContain("queued task has no chat");
+    expect(mockState.calls.filter(([name]) => name === "firstmate.tasks.create")).toHaveLength(1);
     act(() => tree.unmount());
   });
 
-  it("keeps the text box where the task will be queued", () => {
-    const tree = screen({ ...overview, atLimit: true });
+  it("keeps the text box where the task will be queued", async () => {
+    const tree = await screen({ ...overview, atLimit: true });
     expect(tree.root.findAllByType("TextInput" as never)).toHaveLength(1);
+    expect(mockState.calls.filter(([name]) => name === "firstmate.tasks.create")).toEqual([]);
     expect(collectText(tree.toJSON())).toContain("limit of tasks working at once is reached");
     act(() => tree.unmount());
   });

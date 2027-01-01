@@ -5,7 +5,7 @@
  * wide windows, pushed full-screen on phones).
  */
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useComposers, useRpc, useSettings, type PluginScreenProps } from "@getpaseo/plugin/client";
+import { useRpc, useSettings, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/react-native";
 import { AgentChat } from "@getpaseo/plugin/client/ui";
 import { useQueryClient } from "@tanstack/react-query";
@@ -431,49 +431,44 @@ const ADD_TASK_CHAT_ID = "firstmate-add-task-chat";
 
 /**
  * `AgentChat` does not take focus on mount and has no focus prop. On the web the composer node
- * can be focused in the bar. Elsewhere Paseo's `useComposers().focus()` is what raises the
- * keyboard; this host opens the agent's tab when the embed has not claimed the pane.
+ * can be focused in the bar. `useComposers().focus()` opens the agent's tab when the embed has
+ * not claimed the pane, which leaves Tasks, so other platforms wait for a tap in the embed.
  */
 function FocusAddTaskChat({ agentId }: { agentId: string }) {
-  const composers = useComposers({ agentId });
-  const composer = composers[0];
   const focusedFor = useRef<string | null>(null);
   useEffect(() => {
-    if (focusedFor.current === agentId) return;
-    if (Platform.OS !== "web") {
-      if (!composer) return;
-      focusedFor.current = agentId;
-      void composer.focus().catch(() => {});
-      return;
-    }
+    if (Platform.OS !== "web" || focusedFor.current === agentId) return;
     let stopped = false;
     let retry: ReturnType<typeof setInterval> | undefined;
-    let giveUp: ReturnType<typeof setTimeout> | undefined;
-    const finishWithHost = () => {
-      if (stopped || focusedFor.current === agentId || !composer) return;
-      focusedFor.current = agentId;
-      void composer.focus().catch(() => {});
-    };
     const tryInPlace = () => {
       if (stopped || focusedFor.current === agentId) return;
       if (!focusComposerInside(ADD_TASK_CHAT_ID)) return;
       focusedFor.current = agentId;
       if (retry) clearInterval(retry);
-      if (giveUp) clearTimeout(giveUp);
     };
     tryInPlace();
     retry = setInterval(tryInPlace, 50);
-    giveUp = setTimeout(() => {
-      clearInterval(retry);
-      finishWithHost();
+    const giveUp = setTimeout(() => {
+      if (retry) clearInterval(retry);
     }, 2000);
     return () => {
       stopped = true;
       clearInterval(retry);
       clearTimeout(giveUp);
     };
-  }, [agentId, composer]);
+  }, [agentId]);
   return null;
+}
+
+function createdTask(value: unknown): TaskListItem {
+  if (typeof value !== "object" || value === null || !("task" in value)) {
+    throw new Error("The chat did not start.");
+  }
+  const task = (value as { task: unknown }).task;
+  if (typeof task !== "object" || task === null || !("id" in task)) {
+    throw new Error("The chat did not start.");
+  }
+  return task as TaskListItem;
 }
 
 function AddTaskBar({
@@ -502,7 +497,10 @@ function AddTaskBar({
   const [channelSlug, setChannelSlug] = useState(defaultChannelSlug);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [hostError, setHostError] = useState<string | null>(null);
   const [composer, setComposer] = useState<{ id: string; agentId: string } | null>(null);
+  const startPending = useRef(false);
 
   useEffect(() => {
     setChannelSlug(defaultChannelSlug);
@@ -521,22 +519,59 @@ function AddTaskBar({
   // Once this task is open in the detail pane, that pane's chat is the composer. Dropping it
   // here in the same render avoids two AgentChats for one agent.
   const hosted = composer !== null && composer.id !== selectedTaskId ? composer : null;
-  const canAdd = !submitting && hosted === null && (!writes || draft.trim() !== "");
+  const canAdd = !submitting && !starting && (writes ? draft.trim() !== "" : hostError !== null);
   const colors = theme.colors;
 
   useEffect(() => {
     if (composer && selectedTaskId === composer.id) setComposer(null);
   }, [composer, selectedTaskId]);
 
+  // The resting bar is the host composer. AgentChat needs an agent, so a task that starts now
+  // is created once when this bar is shown. A second create waits until that chat is no longer hosted.
+  useEffect(() => {
+    if (writes || composer !== null || hostError !== null || startPending.current) return;
+    startPending.current = true;
+    setStarting(true);
+    const channel = effectiveChannel;
+    void create({ channel, awaitBrief: true, brief: "", later: false, from: "screen" })
+      .then((value) => {
+        const task = createdTask(value);
+        const agentId = task.agentId;
+        const hostingChat = agentId !== null && task.error === null;
+        if (hostingChat && agentId !== null) {
+          setComposer({ id: task.id, agentId });
+          setHostError(null);
+        } else {
+          const message =
+            task.error !== null ? `Task created, failed to start: ${task.error}` : "The chat did not start.";
+          setHostError(message);
+          toast.show(message, { variant: "warning" });
+        }
+        // Stay on Tasks. Selecting would replace this bar with the detail chat.
+        onCreated(task, true);
+      })
+      .catch((caught: unknown) => {
+        const message = errorText(caught);
+        setHostError(message);
+        toast.error(message);
+      })
+      .finally(() => {
+        startPending.current = false;
+        setStarting(false);
+      });
+  }, [writes, composer, hostError, effectiveChannel, create, onCreated, toast]);
+
   function submit(): void {
-    if (submitting || hosted) return;
+    if (submitting || starting) return;
+    if (!writes) {
+      if (hostError !== null) setHostError(null);
+      return;
+    }
     const brief = draft.trim();
-    if (writes && brief === "") return;
+    if (brief === "") return;
     setSubmitting(true);
     create(
-      writes
-        ? { channel: effectiveChannel, brief, later, from: "screen" }
-        : { channel: effectiveChannel, awaitBrief: true, brief: "", later: false, from: "screen" },
+      { channel: effectiveChannel, brief, later, from: "screen" },
     )
       .then(({ task }) => {
         // Words typed before the box was hidden are kept for the next task that needs it.
@@ -565,14 +600,7 @@ function AddTaskBar({
         flexShrink: 0,
       }}
     >
-      {hosted ? (
-        // The host draws the rounded field and its + / model / status / mic / send row.
-        // Channel, Later, and Add stay siblings of this slot, not children of it.
-        <View testID="firstmate-add-task-chat-slot" style={{ height: ADD_TASK_CHAT_HEIGHT }}>
-          <AgentChat agentId={hosted.agentId} testID={ADD_TASK_CHAT_ID} />
-          <FocusAddTaskChat agentId={hosted.agentId} />
-        </View>
-      ) : writes ? (
+      {writes ? (
         <>
           <TextInput
             value={draft}
@@ -607,16 +635,17 @@ function AddTaskBar({
             </Text>
           ) : null}
         </>
+      ) : hosted ? (
+        // The host draws the rounded field and its + / model / status / mic / send row.
+        // Channel, Later, and Add stay siblings of this slot, not children of it.
+        <View testID="firstmate-add-task-chat-slot" style={{ height: ADD_TASK_CHAT_HEIGHT }}>
+          <AgentChat agentId={hosted.agentId} testID={ADD_TASK_CHAT_ID} />
+          <FocusAddTaskChat agentId={hosted.agentId} />
+        </View>
+      ) : hostError !== null ? (
+        <Banner theme={theme} tone="danger" text={hostError} />
       ) : (
-        // No agent yet, so the host composer cannot mount. This hit target is not a field:
-        // it creates the task, and the next render is that agent's AgentChat.
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Add a task"
-          disabled={submitting}
-          onPress={submit}
-          style={{ minHeight: 44 }}
-        />
+        <View testID="firstmate-add-task-chat-slot" style={{ height: ADD_TASK_CHAT_HEIGHT }} />
       )}
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         <Pressable

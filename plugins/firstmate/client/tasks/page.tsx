@@ -1,7 +1,7 @@
 /**
  * Task page (`3-task-page` / `6-phone` mockups): restated request, question
  * card with clickable answer buttons, Start / Pause / Resume / Done / Reopen in
- * the header and the rest behind `⋯`, Steps, Siblings, Files, Updates, and
+ * the header and the rest behind `⋯`, Steps, Files, Updates, and
  * embedded `<AgentChat>` for live open/paused/starting tasks.
  *
  * Trial 7 guard: `<AgentChat>` renders an enabled **Unarchive** button for
@@ -50,10 +50,8 @@ import { ChannelBadge } from "./channel-modal";
 import {
   formatFileSize,
   isMarkdownFile,
-  otherChannelTasks,
   taskModelLabel,
   taskStateIcon,
-  taskStateLabel,
   taskStateLine,
   taskStateTone,
   taskWorkerDisplay,
@@ -330,7 +328,6 @@ export function TaskPage({
   navigation,
   onBack,
   onSelectChannel,
-  onSelectTask,
 }: {
   theme: PluginTheme;
   compact: boolean;
@@ -341,7 +338,7 @@ export function TaskPage({
   navigation?: PluginHostNavigationActions | undefined;
   onBack: () => void;
   onSelectChannel: (slug: string) => void;
-  onSelectTask: (id: string) => void;
+  onSelectTask?: ((id: string) => void) | undefined;
 }) {
   const show = useRpc(showTask);
   const start = useRpc(startTask);
@@ -609,7 +606,6 @@ export function TaskPage({
         fontWeight: "500" as const,
       },
       row: { flexDirection: "row" as const, alignItems: "baseline" as const, gap: 10 },
-      rowTag: { width: 58, fontSize: FONT_SIZE.caption, fontWeight: "600" as const, flexShrink: 0 },
       rowText: { flex: 1, color: colors.foreground, fontSize: FONT_SIZE.small, lineHeight: lineHeightFor(FONT_SIZE.small) },
       timeCol: { width: 46, color: colors.foregroundMuted, fontSize: FONT_SIZE.caption, flexShrink: 0 },
       muted: { color: colors.foregroundMuted, fontSize: FONT_SIZE.small, lineHeight: lineHeightFor(FONT_SIZE.small) },
@@ -659,7 +655,6 @@ export function TaskPage({
   const goal = summary?.goal.trim() ?? "";
   const leadText = goal !== "" ? goal : brief;
   const hasSeparateBrief = goal !== "" && brief !== "" && brief !== goal;
-  const siblings = otherChannelTasks(task, allTasks);
   const steps = detail?.steps ?? [];
   const completedSteps = steps.filter((step) => step.status === "completed").length;
   const activeStep =
@@ -1188,29 +1183,6 @@ export function TaskPage({
       </View>
     );
 
-  const siblingsCard =
-    siblings.length === 0 ? null : (
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Also in {channelName}</Text>
-        {siblings.map(({ task: sibling, sameRepo }) => (
-          <Pressable
-            key={sibling.id}
-            accessibilityRole="button"
-            onPress={() => onSelectTask(sibling.id)}
-            style={styles.row}
-          >
-            <Text style={[styles.rowTag, { color: taskStateTone(theme, sibling.state) }]} numberOfLines={1}>
-              {taskStateLabel(sibling.state).toLowerCase()}
-            </Text>
-            <Text style={styles.rowText} numberOfLines={2}>
-              {sibling.title}
-              {sameRepo ? " · same repository" : ""}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
-    );
-
   const filesCard =
     files.length === 0 ? null : (
       <View style={styles.card}>
@@ -1318,7 +1290,7 @@ export function TaskPage({
       </View>
     );
 
-  const rightStack = [workersCard, channelNotesCard, siblingsCard, filesCard].filter((card) => card !== null);
+  const rightStack = [workersCard, channelNotesCard, filesCard].filter((card) => card !== null);
   const detailsCards = (
     <>
       {leadText === "" ? null : <Text style={styles.lead}>{leadText}</Text>}
@@ -1346,7 +1318,6 @@ export function TaskPage({
           {stepsCard}
           {workersCard}
           {channelNotesCard}
-          {siblingsCard}
           {filesCard}
         </>
       )}

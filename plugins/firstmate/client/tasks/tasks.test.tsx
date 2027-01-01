@@ -813,6 +813,68 @@ describe("TasksScreen", () => {
     expect(text).toContain("Tap timer is on outlet 2.");
   });
 
+  it("does not render an Also in sibling-tasks card in TaskPage details", () => {
+    const summary = {
+      state: "working" as const,
+      hold: null,
+      actions: [],
+      waitingOn: null,
+      prs: [],
+      repos: [{ name: "garden-controller", branch: null }],
+      updated: null,
+      goal: "",
+      now: "",
+      decisions: "",
+      forOtherTasks: "",
+    };
+    const sibling = task("t-sib", "garden", "Mulch the paths", { summary });
+    for (const agentId of [null, "agent-live"]) {
+      for (const compact of [false, true]) {
+        const current = task("t-cur", "garden", "Plan irrigation", { summary, agentId });
+        mockState.overview = { ...sampleOverview, tasks: [current, sibling] };
+        mockState.detail = {
+          task: current,
+          brief: "Water the raised beds.",
+          channelNotes: "- Tap timer is on outlet 2.",
+          steps: [],
+          updates: [],
+          files: [],
+          workers: [],
+          agentArchived: false,
+        };
+        let tree!: ReturnType<typeof create>;
+        act(() => {
+          tree = create(
+            createElement(TaskPage, {
+              theme: THEME,
+              compact,
+              taskId: current.id,
+              channels: sampleOverview.channels,
+              allTasks: [current, sibling],
+              pollSeconds: 5,
+              onBack() {},
+              onSelectChannel() {},
+            }),
+          );
+        });
+        const root = tree.root.findAll((node) => node.type === ("View" as never) && node.props.onLayout)[0]!;
+        act(() => {
+          root.props.onLayout({ nativeEvent: { layout: { width: 900, height: 700 } } });
+        });
+        if (agentId !== null) {
+          const details = button(tree, "Details");
+          if (details) act(() => details.props.onPress());
+        }
+        const text = collectText(tree.toJSON());
+        expect(text).toContain("Channel notes · Garden");
+        expect(text).not.toContain("Also in");
+        expect(text).not.toContain("same repository");
+        expect(text).not.toContain("Mulch the paths");
+        act(() => tree.unmount());
+      }
+    }
+  });
+
   it("offers Nudge on a stalled task only, and says why task pull requests are not watched", async () => {
     const stalled = task("t-stall", "garden", "Order the drip line", { state: "waiting", detail: "stalled", stalled: true });
     mockState.overview = {

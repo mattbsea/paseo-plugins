@@ -1925,6 +1925,7 @@ describe("Add a task opens the chat", () => {
   it("creates the task from Add and puts AgentChat in the bar", async () => {
     const tree = screen(overview);
     expect(collectText(tree.toJSON())).not.toContain("it opens the new task's chat");
+    expect(collectText(tree.toJSON())).not.toContain("Add a task…");
     expect(tree.root.findAllByType("TextInput" as never)).toHaveLength(0);
     expect(tree.root.findAllByType("AgentChat" as never)).toHaveLength(0);
     const created = task("new-task-a1b2", "general", "New task", { agentId: "agent-new", awaitingBrief: true });
@@ -1940,6 +1941,11 @@ describe("Add a task opens the chat", () => {
     expect(chats).toHaveLength(1);
     expect(chats[0]?.props.agentId).toBe("agent-new");
     expect(chats[0]?.props.testID).toBe("firstmate-add-task-chat");
+    expect(chats[0]?.props.composer).toBeUndefined();
+    const slot = tree.root.findByProps({ testID: "firstmate-add-task-chat-slot" });
+    expect(slot.findAll((node) => node.props.accessibilityLabel === "Queue for later")).toHaveLength(0);
+    expect(slot.findAll((node) => node.props.accessibilityLabel === "Add")).toHaveLength(0);
+    expect(button(tree, "Queue for later")).toBeDefined();
     expect(mockState.focusCalls).toEqual(["agent-new"]);
     act(() => tree.unmount());
   });

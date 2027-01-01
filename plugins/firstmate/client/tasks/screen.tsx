@@ -422,8 +422,11 @@ function ChannelSection({
   );
 }
 
-/** Tall enough for `AgentChat` (it fills its parent) to show its composer, not only the transcript. */
-const ADD_TASK_CHAT_HEIGHT = 300;
+/**
+ * `AgentChat` fills its parent: the transcript takes the leftover and Paseo's composer sits at the
+ * bottom. This height leaves that composer (its field and its own control row) fully on screen.
+ */
+const ADD_TASK_CHAT_HEIGHT = 220;
 const ADD_TASK_CHAT_ID = "firstmate-add-task-chat";
 
 /**
@@ -558,65 +561,63 @@ function AddTaskBar({
         marginHorizontal: compact || narrow ? 14 : 24,
         marginTop: 8,
         marginBottom: compact ? 14 : 16,
-        borderWidth: 1,
-        borderColor: colors.border,
-        borderRadius: 14,
-        backgroundColor: colors.surface1,
-        paddingHorizontal: 14,
-        paddingVertical: 10,
         gap: 8,
         flexShrink: 0,
       }}
     >
       {hosted ? (
-        <View style={{ height: ADD_TASK_CHAT_HEIGHT }}>
+        // The host draws the rounded field and its + / model / status / mic / send row.
+        // Channel, Later, and Add stay siblings of this slot, not children of it.
+        <View testID="firstmate-add-task-chat-slot" style={{ height: ADD_TASK_CHAT_HEIGHT }}>
           <AgentChat agentId={hosted.agentId} testID={ADD_TASK_CHAT_ID} />
           <FocusAddTaskChat agentId={hosted.agentId} />
         </View>
       ) : writes ? (
-        <TextInput
-          value={draft}
-          onChangeText={setDraft}
-          placeholder="Add a task…"
-          placeholderTextColor={colors.foregroundMuted}
-          accessibilityLabel="Add a task"
-          multiline
-          editable={!submitting}
-          onKeyPress={
-            Platform.OS === "web" && !compact
-              ? (event: WebKeyPressEvent) => {
-                  if (!isSendKey(event.nativeEvent)) return;
-                  event.preventDefault();
-                  submit();
-                }
-              : undefined
-          }
-          style={{
-            color: colors.foreground,
-            fontSize: FONT_SIZE.body,
-            minHeight: 24,
-            maxHeight: 96,
-            padding: 0,
-          }}
-        />
+        <>
+          <TextInput
+            value={draft}
+            onChangeText={setDraft}
+            placeholder="Add a task…"
+            placeholderTextColor={colors.foregroundMuted}
+            accessibilityLabel="Add a task"
+            multiline
+            editable={!submitting}
+            onKeyPress={
+              Platform.OS === "web" && !compact
+                ? (event: WebKeyPressEvent) => {
+                    if (!isSendKey(event.nativeEvent)) return;
+                    event.preventDefault();
+                    submit();
+                  }
+                : undefined
+            }
+            style={{
+              color: colors.foreground,
+              fontSize: FONT_SIZE.body,
+              minHeight: 24,
+              maxHeight: 96,
+              padding: 0,
+            }}
+          />
+          {hostHasAgentChat ? (
+            <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.caption }}>
+              {later
+                ? "A queued task has no chat yet, so write it here."
+                : "The limit of tasks working at once is reached, so write it here and it is queued."}
+            </Text>
+          ) : null}
+        </>
       ) : (
+        // No agent yet, so the host composer cannot mount. This hit target is not a field:
+        // it creates the task, and the next render is that agent's AgentChat.
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Add a task"
           disabled={submitting}
           onPress={submit}
-          style={{ minHeight: 24, justifyContent: "center" }}
-        >
-          <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.body }}>Add a task…</Text>
-        </Pressable>
+          style={{ minHeight: 44 }}
+        />
       )}
-      {hostHasAgentChat && writes && !hosted ? (
-        <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.caption }}>
-          {later
-            ? "A queued task has no chat yet, so write it here."
-            : "The limit of tasks working at once is reached, so write it here and it is queued."}
-        </Text>
-      ) : null}
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         <Pressable
           accessibilityRole="button"

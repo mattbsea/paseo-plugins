@@ -2145,6 +2145,137 @@ describe("Add a task opens the chat", () => {
     act(() => tree.unmount());
   });
 
+  describe("with the keyboard up", () => {
+    /** The list pane and the window end at 800, so a keyboard at 460 covers 340 of the pane. */
+    const paneNode = {
+      measureInWindow: (done: (x: number, y: number, w: number, h: number) => void) => done(0, 0, 400, 800),
+    };
+    const open = async (compact = true, platform = "ios") => {
+      mockState.overview = overview;
+      mockState.replies["firstmate.tasks.create"] = { task: created };
+      let tree!: ReturnType<typeof create>;
+      await act(async () => {
+        tree = create(
+          createElement(TasksScreen, { theme: THEME, layout: { compact, platform }, params: {}, openScreen() {} } as never),
+          { createNodeMock: () => paneNode },
+        );
+      });
+      return tree;
+    };
+    const keyboard = (screenY: number | null) => {
+      const name = screenY === null ? "keyboardWillHide" : "keyboardWillChangeFrame";
+      act(() => {
+        for (const listener of [...(mockState.keyboardListeners[name] ?? [])]) {
+          listener({ endCoordinates: { screenY: screenY ?? 800 }, duration: 250 });
+        }
+      });
+    };
+    const host = (tree: ReturnType<typeof create>, testID: string) =>
+      tree.root.find((node) => node.type === ("View" as never) && node.props.testID === testID);
+    const styleOf = (node: { props: Record<string, unknown> }): Record<string, unknown> =>
+      Object.assign({}, ...[node.props.style].flat().filter(Boolean));
+    const slot = (tree: ReturnType<typeof create>) => styleOf(host(tree, "firstmate-add-task-chat-slot"));
+    const frame = (tree: ReturnType<typeof create>) => styleOf(host(tree, "firstmate-add-task-chat-frame"));
+    const bar = (tree: ReturnType<typeof create>) => styleOf(host(tree, "firstmate-add-task-bar"));
+    const pane = (tree: ReturnType<typeof create>) => {
+      let node = host(tree, "firstmate-add-task-bar").parent;
+      while (node !== null && (node.type as unknown) !== "View") node = node.parent;
+      return styleOf(node!);
+    };
+    /** The bar's own parts, top to bottom. */
+    const order = (tree: ReturnType<typeof create>) =>
+      host(tree, "firstmate-add-task-bar")
+        .findAll((node) => typeof node.type === "string")
+        .flatMap((node) => {
+          if (node.props.testID === "firstmate-add-task-chat-slot") return ["chat"];
+          if (node.props.accessibilityLabel === "Queue for later") return ["controls"];
+          if ((node.type as unknown) === "TextInput") return ["text box"];
+          return [];
+        });
+
+    it("ends the pane with Paseo's chat and grows it by the keyboard, without remounting it", async () => {
+      const tree = await open();
+      expect(order(tree)).toEqual(["controls", "chat"]);
+      expect(bar(tree)).toMatchObject({ marginBottom: 0, flexShrink: 1, minHeight: 0 });
+      expect(slot(tree)).toMatchObject({ height: 220, overflow: "hidden", flexShrink: 1 });
+      expect(frame(tree)).toMatchObject({ position: "absolute", bottom: 0, height: 220 });
+      const chat = barChats(tree)[0]!;
+
+      keyboard(460);
+      expect(pane(tree)).toMatchObject({ flex: 1, minHeight: 0 });
+      expect(pane(tree).paddingBottom).toBeUndefined();
+      expect(slot(tree).height).toBe(660);
+      expect(frame(tree).height).toBe(660);
+      expect(mockState.layoutAnimations).toBe(0);
+      expect(barChats(tree)[0]).toBe(chat);
+
+      // Paseo keeps the keyboard's height reserved: a chat shrunk back to 220 would have no composer left.
+      keyboard(null);
+      expect(slot(tree).height).toBe(220);
+      expect(frame(tree).height).toBe(660);
+      expect(barChats(tree)[0]).toBe(chat);
+      act(() => tree.unmount());
+    });
+
+    it("keeps search results their room while searching", async () => {
+      const tree = await open();
+      act(() => button(tree, "Search")!.props.onPress());
+      const search = () => tree.root.find((node) => (node.type as unknown) === "TextInput");
+      act(() => search().props.onFocus());
+      keyboard(460);
+      expect(slot(tree).height).toBe(560);
+      // Tapping into the chat with the search still open: the composer gets its full room.
+      act(() => search().props.onBlur());
+      expect(slot(tree).height).toBe(660);
+      act(() => tree.unmount());
+    });
+
+    it("pads the pane for a hardware keyboard's bar, which Paseo's composer does not move for", async () => {
+      const tree = await open();
+      keyboard(730);
+      expect(pane(tree).paddingBottom).toBe(70);
+      expect(slot(tree).height).toBe(220);
+      keyboard(460);
+      expect(pane(tree).paddingBottom).toBeUndefined();
+      expect(slot(tree).height).toBe(660);
+      act(() => tree.unmount());
+    });
+
+    it("pads the pane again for the Later text box, keyboard still up", async () => {
+      const tree = await open();
+      keyboard(460);
+      await act(async () => {
+        button(tree, "Queue for later")!.props.onPress();
+      });
+      expect(order(tree)).toEqual(["text box", "controls"]);
+      expect(pane(tree).paddingBottom).toBe(340);
+      expect(bar(tree)).toMatchObject({ marginBottom: 14, flexShrink: 0 });
+      await act(async () => {
+        button(tree, "Queue for later")!.props.onPress();
+      });
+      expect(pane(tree).paddingBottom).toBeUndefined();
+      expect(slot(tree).height).toBe(660);
+      act(() => tree.unmount());
+    });
+
+    it("leaves the web bar as it was", async () => {
+      const previous = Platform.OS;
+      (Platform as { OS: string }).OS = "web";
+      vi.stubGlobal("document", { querySelector: () => null });
+      try {
+        const tree = await open(false, "web");
+        expect(order(tree)).toEqual(["chat", "controls"]);
+        expect(slot(tree)).toEqual({ height: 220 });
+        expect(frame(tree)).toEqual({ flex: 1 });
+        expect(bar(tree)).toMatchObject({ marginBottom: 16, flexShrink: 0 });
+        act(() => tree.unmount());
+      } finally {
+        (Platform as { OS: string }).OS = previous;
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
   it("says a task has had no message, and offers neither Pause nor Done", () => {
     const waiting = task("new-task-a1b2", "general", "New task", { agentId: "a-1", awaitingBrief: true });
     mockState.detail = { task: waiting, brief: "", steps: [], updates: [], files: [], workers: [] } as never;

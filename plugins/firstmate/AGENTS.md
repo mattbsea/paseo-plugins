@@ -103,8 +103,8 @@ host reserves its pill track for the pane surface only), so our Parley button st
 Parley is also a pill (`client/parley-pill.tsx`) for the first mate's own *real* agent tab; it is layered so
 that with the setting off, or on another agent's tab, no fleet poll or sender is built. Sends differ: ours use
 `activeTurnBehavior: "steer"` (`server/send.ts`), the host composer uses Paseo's interrupt/queue. `HostMateChat`
-pads itself by `useKeyboardOverlap` (read-only evidence says the embed does not shift for the keyboard; if the
-captain sees a double gap on iOS, remove it). Keep `MateChat` the default until the captain says otherwise.
+pads itself by `useKeyboardOverlap`. The 0.22.4 source says the embed does move for the keyboard (see
+**Phones**), so this is likely a second shift; not checked on a device, remove it if the captain sees it. Keep `MateChat` the default until the captain says otherwise.
 
 ## The plugin never dispatches a crewmate
 
@@ -779,6 +779,17 @@ itself, with what `react-native` offers:
 - **The lists with text boxes in them** — the compact board, the panels, the launch screen,
   settings — use `automaticallyAdjustKeyboardInsets`, iOS-only, which insets a `ScrollView` and
   scrolls the focused box into view.
+
+- **Paseo's chat inside a plugin** (`AgentChat`) moves its own composer, and assumes the chat ends at
+  the bottom of the window (read in the 0.22.4 app, `composer/dock`): it rises by the whole keyboard,
+  and caps its height at the chat's height less the keyboard, a cap it keeps after the keyboard
+  closes. So never pad below it, and never give it a box shorter than the keyboard plus the composer.
+  The task page's chat is tall and unpadded. The **Add a task** chat (`AddTaskChatSlot`,
+  `client/tasks/screen.tsx`) is last in the list pane, which then does not pad; its slot grows by the
+  keyboard, and the chat in it keeps the open height, clipped, once the keyboard closes. Under 120 pt
+  (a hardware keyboard's bar) Paseo does not move, so the pane pads. Upstream
+  https://github.com/getpaseo/paseo/pull/14393 would make the composer measure the room under it; a
+  chat with nothing under it is right either way.
 
 All of it was written against a screenshot and has to be checked on a device.
 

@@ -117,6 +117,7 @@ vi.mock("@tanstack/react-query", () => ({
 
 import { Platform } from "react-native";
 
+import { composerSlotHeight, findComposerInput, measureComposer, type HostNode } from "./composer-slot";
 import { groupTasksList, nextRunLabel, otherChannelTasks, previewChannelSlug, taskWorkerDisplay } from "./format";
 import { TaskPage } from "./page";
 import { TasksScreen } from "./screen";
@@ -2258,6 +2259,134 @@ describe("Add a task opens the chat", () => {
       act(() => tree.unmount());
     });
 
+    /**
+     * The chat's view tree as React Native's refs give it: a transcript with an input of its own
+     * above Paseo's composer. The frame is as tall as its style says, and the composer is `block`
+     * tall, `lift` above the chat's foot.
+     */
+    function hostChat(tree: () => ReturnType<typeof create>, state: { block: number; lift: number; input: boolean; question?: boolean }) {
+      const whole = () => frame(tree()).height as number;
+      const node = (rect: () => [top: number, height: number], children: HostNode[] = [], tagName = "RN:View") => {
+        const made: HostNode & { parentElement: HostNode | null } = {
+          tagName,
+          children,
+          parentElement: null,
+          getBoundingClientRect: () => {
+            const [top, height] = rect();
+            return { top, height, bottom: top + height };
+          },
+        };
+        for (const child of children) (child as typeof made).parentElement = made;
+        return made;
+      };
+      const full = (): [number, number] => [0, whole()];
+      const composerTop = () => whole() - state.block - state.lift;
+      const composerInput = node(() => [composerTop() + 12, 24], [], "RN:PasteTextInput");
+      const surface = node(() => [composerTop(), state.block - 34], [composerInput]);
+      const composer = node(() => [composerTop(), state.block], [surface]);
+      const card = node(() => [40, 40], [], "RN:TextInput");
+      const transcript = () => node(() => [0, whole() - state.block], state.question ? [card] : []);
+      return {
+        get children() {
+          return [node(full, [node(full, [transcript(), ...(state.input ? [composer] : [])])])];
+        },
+        getBoundingClientRect: () => ({ top: 0, height: whole(), bottom: whole() }),
+      };
+    }
+
+    async function measured(state: { block: number; lift: number; input: boolean; question?: boolean }) {
+      mockState.overview = overview;
+      mockState.replies["firstmate.tasks.create"] = { task: created };
+      let tree!: ReturnType<typeof create>;
+      const chat = hostChat(() => tree, state);
+      await act(async () => {
+        tree = create(
+          createElement(TasksScreen, { theme: THEME, layout: { compact: true, platform: "ios" }, params: {}, openScreen() {} } as never),
+          {
+            createNodeMock: (element) =>
+              (element.props as { testID?: string }).testID === "firstmate-add-task-chat-frame" ? chat : paneNode,
+          },
+        );
+      });
+      return tree;
+    }
+
+    const tick = (ms = 400) => act(() => void vi.advanceTimersByTime(ms));
+
+    it("shows only Paseo's composer, whatever its height, with the chat kept tall behind it", async () => {
+      vi.useFakeTimers();
+      try {
+        const state = { block: 137, lift: 0, input: true };
+        const tree = await measured(state);
+        tick();
+        expect(slot(tree)).toMatchObject({ height: 137, overflow: "hidden", flexShrink: 1 });
+        expect(frame(tree).height).toBe(320);
+        const chat = barChats(tree)[0]!;
+
+        // An attachment and a few lines.
+        state.block = 231;
+        tick();
+        expect(slot(tree).height).toBe(231);
+        state.block = 137;
+
+        // Before Paseo has moved the composer, the slot already reaches where it is going.
+        keyboard(460);
+        expect(slot(tree).height).toBe(459);
+        expect(frame(tree).height).toBe(660);
+        state.lift = 322;
+        tick();
+        expect(slot(tree).height).toBe(459);
+        // No safe area: the composer rises by the whole keyboard.
+        state.lift = 340;
+        tick();
+        expect(slot(tree).height).toBe(477);
+        expect(barChats(tree)[0]).toBe(chat);
+
+        keyboard(null);
+        state.lift = 0;
+        tick();
+        expect(slot(tree).height).toBe(137);
+        expect(frame(tree).height).toBe(660);
+
+        // Left raised after the keyboard has gone: it stays in view.
+        state.lift = 322;
+        tick();
+        expect(slot(tree).height).toBe(459);
+        expect(barChats(tree)[0]).toBe(chat);
+        act(() => tree.unmount());
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("holds the height between chats, then goes back to the fixed one without a composer", async () => {
+      vi.useFakeTimers();
+      try {
+        const state = { block: 137, lift: 0, input: true, question: false };
+        const tree = await measured(state);
+        tick();
+        expect(slot(tree).height).toBe(137);
+        state.input = false;
+        tick(1000);
+        expect(slot(tree).height).toBe(137);
+        tick(2000);
+        expect(slot(tree).height).toBe(220);
+        // An input with no composer under it is a question in the chat: all of it is shown.
+        state.question = true;
+        // Once to find it, and once more in the taller chat.
+        tick();
+        tick();
+        expect(slot(tree).height).toBe(320);
+        // The composer's input, not the card's, once both are there.
+        state.input = true;
+        tick();
+        expect(slot(tree).height).toBe(137);
+        act(() => tree.unmount());
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("leaves the web bar as it was", async () => {
       const previous = Platform.OS;
       (Platform as { OS: string }).OS = "web";
@@ -2301,5 +2430,19 @@ describe("Add a task opens the chat", () => {
     expect(button(tree, "Pause")).toBeUndefined();
     expect(button(tree, "Done")).toBeUndefined();
     act(() => tree.unmount());
+  });
+});
+
+describe("finding Paseo's composer", () => {
+  it("is null for a view with no input, and for a ref without a view tree", () => {
+    expect(measureComposer({ getBoundingClientRect: () => ({ top: 0, height: 320, bottom: 320 }) })).toBeNull();
+    expect(measureComposer({ children: [{ tagName: "RN:TextInput" }] })).toBeNull();
+    expect(findComposerInput({ children: [{ tagName: "RN:View", children: [] }] })).toBeNull();
+  });
+
+  it("never gives a slot shorter than the composer", () => {
+    expect(composerSlotHeight({ block: 137.3, raised: 137.3 }, 0)).toBe(138);
+    expect(composerSlotHeight({ block: 137, raised: 459 }, 0)).toBe(459);
+    expect(composerSlotHeight({ block: 137, raised: 137 }, 340)).toBe(459);
   });
 });

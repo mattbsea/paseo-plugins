@@ -8,6 +8,7 @@ const mockState = vi.hoisted(() => ({
   overview: null as TasksOverview | null,
   detail: null as TaskDetail | null,
   calls: [] as Array<[string, unknown]>,
+  focusCalls: [] as string[],
   rpc: (() => ({})) as (name: string, input: unknown) => unknown,
   replies: {} as Record<string, unknown>,
   keyboardListeners: {} as Record<string, Set<(event: unknown) => void>>,
@@ -70,6 +71,13 @@ vi.mock("@getpaseo/plugin/client", () => ({
     return mockState.rpc(definition.name, input);
   },
   useSettings: () => mockState.display,
+  useComposers: (selector: { agentId?: string }) => [
+    {
+      focus: async () => {
+        if (selector.agentId) mockState.focusCalls.push(selector.agentId);
+      },
+    },
+  ],
 }));
 
 vi.mock("@getpaseo/plugin/client/react-native", () => ({
@@ -171,6 +179,7 @@ beforeEach(() => {
   mockState.overview = null;
   mockState.detail = null;
   mockState.calls = [];
+  mockState.focusCalls = [];
   mockState.rpc = () => ({});
   mockState.replies = {};
   mockState.keyboardListeners = {};
@@ -1913,10 +1922,13 @@ describe("Add a task opens the chat", () => {
   };
   const addButton = (tree: ReturnType<typeof create>) => button(tree, "Add")!;
 
-  it("creates the task with no text box and asks for no brief", async () => {
+  it("creates the task from Add and puts AgentChat in the bar", async () => {
     const tree = screen(overview);
+    expect(collectText(tree.toJSON())).not.toContain("it opens the new task's chat");
     expect(tree.root.findAllByType("TextInput" as never)).toHaveLength(0);
-    mockState.replies["firstmate.tasks.create"] = { task: task("new-task-a1b2", "general", "New task") };
+    expect(tree.root.findAllByType("AgentChat" as never)).toHaveLength(0);
+    const created = task("new-task-a1b2", "general", "New task", { agentId: "agent-new", awaitingBrief: true });
+    mockState.replies["firstmate.tasks.create"] = { task: created };
     await act(async () => {
       addButton(tree).props.onPress();
     });
@@ -1924,6 +1936,74 @@ describe("Add a task opens the chat", () => {
       "firstmate.tasks.create",
       { channel: "general", awaitBrief: true, brief: "", later: false, from: "screen" },
     ]);
+    const chats = tree.root.findAllByType("AgentChat" as never);
+    expect(chats).toHaveLength(1);
+    expect(chats[0]?.props.agentId).toBe("agent-new");
+    expect(chats[0]?.props.testID).toBe("firstmate-add-task-chat");
+    expect(mockState.focusCalls).toEqual(["agent-new"]);
+    act(() => tree.unmount());
+  });
+
+  it("creates the task from a tap on the composer slot", async () => {
+    const tree = screen(overview);
+    const created = task("new-task-a1b2", "general", "New task", { agentId: "agent-new", awaitingBrief: true });
+    mockState.replies["firstmate.tasks.create"] = { task: created };
+    await act(async () => {
+      button(tree, "Add a task")!.props.onPress();
+    });
+    expect(mockState.calls).toContainEqual([
+      "firstmate.tasks.create",
+      { channel: "general", awaitBrief: true, brief: "", later: false, from: "screen" },
+    ]);
+    expect(tree.root.findAllByType("AgentChat" as never)).toHaveLength(1);
+    expect(tree.root.findAllByType("TextInput" as never)).toHaveLength(0);
+    act(() => tree.unmount());
+  });
+
+  it("drops the bar chat once that task is selected so only the detail chat is mounted", async () => {
+    const created = task("new-task-a1b2", "general", "New task", { agentId: "agent-new", awaitingBrief: true });
+    mockState.overview = { ...overview, tasks: [created] };
+    mockState.replies["firstmate.tasks.create"] = { task: created };
+    mockState.detail = { task: created, brief: "", steps: [], updates: [], files: [], workers: [] } as never;
+    let tree!: ReturnType<typeof create>;
+    act(() => {
+      tree = create(
+        createElement(TasksScreen, {
+          theme: THEME,
+          layout: { compact: false, platform: "web" },
+          params: {},
+          openScreen() {},
+        } as never),
+      );
+    });
+    await act(async () => {
+      button(tree, "Add a task")!.props.onPress();
+    });
+    expect(tree.root.findAll((node) => node.type === ("AgentChat" as never) && node.props.testID === "firstmate-add-task-chat")).toHaveLength(1);
+    await act(async () => {
+      tree.update(
+        createElement(TasksScreen, {
+          theme: THEME,
+          layout: { compact: false, platform: "web" },
+          params: { id: created.id },
+          openScreen() {},
+        } as never),
+      );
+    });
+    const chats = tree.root.findAllByType("AgentChat" as never);
+    expect(chats).toHaveLength(1);
+    expect(chats[0]?.props.testID).toBe("firstmate-task-chat");
+    expect(chats[0]?.props.agentId).toBe("agent-new");
+    act(() => tree.unmount());
+  });
+
+  it("keeps the text box for Later", () => {
+    const tree = screen(overview);
+    act(() => {
+      button(tree, "Queue for later")!.props.onPress();
+    });
+    expect(tree.root.findAllByType("TextInput" as never)).toHaveLength(1);
+    expect(collectText(tree.toJSON())).toContain("queued task has no chat");
     act(() => tree.unmount());
   });
 

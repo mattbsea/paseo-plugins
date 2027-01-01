@@ -2,11 +2,10 @@
  * The watch runner wired to Paseo: which home it runs in, which watches are off, and how what they
  * print reaches the first mate.
  *
- * **The server half has no Paseo handle of its own.** The plugin API hands one to an RPC handler and
- * to a lifecycle hook, and nothing else — but it is the same object every time, one per plugin
- * process, so the first one seen is kept (`remember`) and used by the timer. Every RPC here and every
- * turn any agent starts or ends passes it on. Until one has, after a plugin start, watches still run
- * and what they print waits in the queue; the board opening, or any agent's turn, releases it.
+ * **The timer keeps a handle that outlives its call** (`remember`, `lasting-paseo.ts`). Every RPC here
+ * and every turn any agent starts or ends passes one on. Until one has, after a plugin start, watches
+ * still run and what they print waits in the queue; the board opening, or any agent's turn, releases
+ * it.
  *
  * Delivery waits while the first mate is mid-turn, asking Paseo afresh before every send. The end of
  * its turn (`agent.turn.after`) tries the queue a few times over the next seconds
@@ -28,6 +27,7 @@ import { pluginDir } from "./data-dir";
 import { fetchLiveAgent, resolveMate } from "./fleet";
 import { isHomeReady } from "./home";
 import type { PaseoApi } from "./host-types";
+import { lastingPaseo } from "./lasting-paseo";
 import { isMidTurn } from "./mate";
 import { sendWithoutInterrupting } from "./send";
 import { serialized } from "./serialize";
@@ -91,7 +91,7 @@ export function startWatches(
 ): WatchService {
   let paseo: PaseoApi | null = null;
   const remember = (handle: PaseoApi) => {
-    paseo = handle;
+    paseo = lastingPaseo(server, handle);
   };
 
   /** The tasks folder, or null when this Paseo has no Tasks or the setting cannot be used. */

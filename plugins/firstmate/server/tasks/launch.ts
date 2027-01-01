@@ -167,6 +167,8 @@ export interface LaunchHooks {
    * Without it, a task starts with the captain's words alone.
    */
   requestBriefing?: (job: BriefingJob) => void;
+  /** The handle for work a call leaves running behind it; without it, the caller's own. */
+  lastingPaseo?: (caller: PaseoApi) => PaseoApi;
   createProjectDir?: (directoryPath: string) => Promise<string | null>;
   renameProjectDir?: (projectId: string, name: string) => Promise<void>;
   userHome?: string;
@@ -1054,7 +1056,7 @@ export async function deleteFailedTask(
     };
   });
 
-  void drainTaskQueue(paseo, readConfig, tasksRoot, hooks).catch((error: unknown) => {
+  void drainTaskQueue(hooks.lastingPaseo?.(paseo) ?? paseo, readConfig, tasksRoot, hooks).catch((error: unknown) => {
     console.warn("[firstmate] queue drain after delete failed:", error);
   });
   await refreshIndexBestEffort(paseo, tasksRoot, hooks.collectRuntime ?? (async () => ({})));

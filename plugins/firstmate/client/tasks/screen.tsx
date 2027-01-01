@@ -9,7 +9,7 @@ import { useRpc, useSettings, type PluginScreenProps } from "@getpaseo/plugin/cl
 import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/react-native";
 import { AgentChat } from "@getpaseo/plugin/client/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 
 import { displaySettings } from "../../shared/settings";
@@ -427,6 +427,10 @@ function ChannelSection({
  * bottom. This height leaves that composer (its field and its own control row) fully on screen.
  */
 const ADD_TASK_CHAT_HEIGHT = 220;
+/** The height above an open keyboard: room for the composer with an attachment or several lines. */
+const ADD_TASK_CHAT_TYPING_HEIGHT = 320;
+/** Paseo's composer does not move for less than this on iOS (a hardware keyboard's bar), so the pane still pads. */
+const IOS_COMPOSER_MIN_KEYBOARD = 120;
 const ADD_TASK_CHAT_ID = "firstmate-add-task-chat";
 
 /**
@@ -460,6 +464,48 @@ function FocusAddTaskChat({ agentId }: { agentId: string }) {
   return null;
 }
 
+/**
+ * Where the bar's chat sits. Paseo's native composer takes its chat to end at the bottom of the
+ * window: it moves up by the whole keyboard and caps its height at the chat's height less the
+ * keyboard, and keeps that cap after the keyboard closes. A 220 pt box above a padded pane left it
+ * no height at all. So on a phone or tablet this slot reaches the bottom of the pane and grows by
+ * the keyboard, and the chat in it keeps the height it had with the keyboard open, clipped to the
+ * slot, so the cap never closes it. Only styles change with the keyboard, so the chat stays mounted
+ * and keeps the focus.
+ */
+function AddTaskChatSlot({
+  keyboard,
+  typingHeight,
+  children,
+}: {
+  keyboard: number;
+  typingHeight: number;
+  children: ReactNode;
+}) {
+  const native = Platform.OS !== "web";
+  const height = keyboard > 0 ? keyboard + typingHeight : ADD_TASK_CHAT_HEIGHT;
+  const openHeight = useRef(0);
+  if (keyboard > 0) openHeight.current = height;
+  return (
+    <View
+      testID="firstmate-add-task-chat-slot"
+      // Shrinking takes from the top of the chat; a slot that overflowed would move its bottom off the window.
+      style={native ? { height, flexShrink: 1, minHeight: 0, overflow: "hidden" } : { height }}
+    >
+      <View
+        testID="firstmate-add-task-chat-frame"
+        style={
+          native
+            ? { position: "absolute", left: 0, right: 0, bottom: 0, height: Math.max(height, openHeight.current) }
+            : { flex: 1 }
+        }
+      >
+        {children}
+      </View>
+    </View>
+  );
+}
+
 function createdTask(value: unknown): TaskListItem {
   if (typeof value !== "object" || value === null || !("task" in value)) {
     throw new Error("The chat did not start.");
@@ -481,6 +527,9 @@ function AddTaskBar({
   tasks,
   selectedTaskId,
   onCreated,
+  keyboard,
+  typingHeight,
+  onChatShown,
 }: {
   theme: PluginTheme;
   compact: boolean;
@@ -492,6 +541,11 @@ function AddTaskBar({
   tasks: readonly TaskListItem[];
   selectedTaskId: string | null;
   onCreated: (task: TaskListItem, hostingChat: boolean) => void;
+  /** The keyboard's cover that the chat slot makes room for itself; 0 where the pane pads instead. */
+  keyboard: number;
+  typingHeight: number;
+  /** Whether the bar ends in the chat slot, which must reach the bottom of the pane. */
+  onChatShown: (shown: boolean) => void;
 }) {
   const create = useRpc(createTask);
   const toast = useToast();
@@ -533,6 +587,14 @@ function AddTaskBar({
   const failure = hostError !== null && hostError.channel === effectiveChannel ? hostError.message : null;
   const canAdd = !submitting && !starting && (writes ? draft.trim() !== "" : failure !== null);
   const colors = theme.colors;
+  const native = Platform.OS !== "web";
+  const chatShown = !writes && !openBeside && failure === null;
+  const chatAtBottom = native && chatShown;
+
+  useLayoutEffect(() => {
+    onChatShown(chatShown);
+    return () => onChatShown(false);
+  }, [chatShown, onChatShown]);
 
   // A spare shows in the list once it has its first message: it is a task now, so ask for another.
   const used =
@@ -628,14 +690,98 @@ function AddTaskBar({
       .finally(() => setSubmitting(false));
   }
 
+  // The host draws the rounded field and its + / model / status / mic / send row.
+  // Channel, Later, and Add stay siblings of this slot, not children of it.
+  const chat = writes ? null : openBeside ? (
+    <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.caption }}>
+      The new task’s chat is open beside this list.
+    </Text>
+  ) : failure !== null ? (
+    <Banner theme={theme} tone="danger" text={failure} />
+  ) : (
+    <AddTaskChatSlot keyboard={keyboard} typingHeight={typingHeight}>
+      {hosted ? (
+        <>
+          <AgentChat key={hosted.agentId} agentId={hosted.agentId} testID={ADD_TASK_CHAT_ID} />
+          {hosted.focus ? <FocusAddTaskChat agentId={hosted.agentId} /> : null}
+        </>
+      ) : null}
+    </AddTaskChatSlot>
+  );
+  const controls = (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Task channel: ${selectedChannelLabel}`}
+        disabled={submitting || activeChannels.length === 0}
+        onPress={() => setPickerOpen(true)}
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 6,
+          paddingHorizontal: 10,
+          paddingVertical: 4,
+          borderRadius: 999,
+          borderWidth: 1,
+          borderColor: colors.border,
+          backgroundColor: colors.surface0,
+          maxWidth: 180,
+        }}
+      >
+        <ChannelBadge theme={theme} icon={selectedChannel?.icon ?? "hash"} size={16} iconSize={10} radius={4} />
+        <Text style={{ color: colors.foreground, fontSize: FONT_SIZE.caption, fontWeight: "500", flexShrink: 1 }} numberOfLines={1}>
+          {selectedChannelLabel}
+        </Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Queue for later"
+        accessibilityState={{ selected: later }}
+        disabled={submitting}
+        onPress={() => setLater((value) => !value)}
+        style={{
+          paddingHorizontal: 11,
+          paddingVertical: 4,
+          borderRadius: 999,
+          borderWidth: 1,
+          borderColor: later ? withAlpha(colors.accent, "88") : colors.border,
+          backgroundColor: later ? withAlpha(colors.accent, "20") : colors.surface0,
+        }}
+      >
+        <Text
+          style={{
+            color: later ? colors.accent : colors.foregroundMuted,
+            fontSize: FONT_SIZE.caption,
+            fontWeight: later ? "600" : "500",
+          }}
+        >
+          Later
+        </Text>
+      </Pressable>
+      <View style={{ flex: 1 }} />
+      <IconButton
+        icon={submitting ? "Loader" : "Plus"}
+        label={submitting ? "Adding…" : "Add"}
+        showLabel
+        tone="accent"
+        theme={theme}
+        disabled={!canAdd}
+        onPress={submit}
+      />
+    </View>
+  );
+
   return (
     <View
+      testID="firstmate-add-task-bar"
       style={{
         marginHorizontal: compact || narrow ? 14 : 24,
         marginTop: 8,
-        marginBottom: compact ? 14 : 16,
+        // The composer keeps its own distance from the bottom edge.
+        marginBottom: chatAtBottom ? 0 : compact ? 14 : 16,
         gap: 8,
-        flexShrink: 0,
+        flexShrink: chatAtBottom ? 1 : 0,
+        ...(chatAtBottom ? { minHeight: 0 } : null),
       }}
     >
       {writes ? (
@@ -673,82 +819,11 @@ function AddTaskBar({
             </Text>
           ) : null}
         </>
-      ) : hosted ? (
-        // The host draws the rounded field and its + / model / status / mic / send row.
-        // Channel, Later, and Add stay siblings of this slot, not children of it.
-        <View testID="firstmate-add-task-chat-slot" style={{ height: ADD_TASK_CHAT_HEIGHT }}>
-          <AgentChat key={hosted.agentId} agentId={hosted.agentId} testID={ADD_TASK_CHAT_ID} />
-          {hosted.focus ? <FocusAddTaskChat agentId={hosted.agentId} /> : null}
-        </View>
-      ) : openBeside ? (
-        <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.caption }}>
-          The new task’s chat is open beside this list.
-        </Text>
-      ) : failure !== null ? (
-        <Banner theme={theme} tone="danger" text={failure} />
-      ) : (
-        <View testID="firstmate-add-task-chat-slot" style={{ height: ADD_TASK_CHAT_HEIGHT }} />
-      )}
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`Task channel: ${selectedChannelLabel}`}
-          disabled={submitting || activeChannels.length === 0}
-          onPress={() => setPickerOpen(true)}
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 6,
-            paddingHorizontal: 10,
-            paddingVertical: 4,
-            borderRadius: 999,
-            borderWidth: 1,
-            borderColor: colors.border,
-            backgroundColor: colors.surface0,
-            maxWidth: 180,
-          }}
-        >
-          <ChannelBadge theme={theme} icon={selectedChannel?.icon ?? "hash"} size={16} iconSize={10} radius={4} />
-          <Text style={{ color: colors.foreground, fontSize: FONT_SIZE.caption, fontWeight: "500", flexShrink: 1 }} numberOfLines={1}>
-            {selectedChannelLabel}
-          </Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Queue for later"
-          accessibilityState={{ selected: later }}
-          disabled={submitting}
-          onPress={() => setLater((value) => !value)}
-          style={{
-            paddingHorizontal: 11,
-            paddingVertical: 4,
-            borderRadius: 999,
-            borderWidth: 1,
-            borderColor: later ? withAlpha(colors.accent, "88") : colors.border,
-            backgroundColor: later ? withAlpha(colors.accent, "20") : colors.surface0,
-          }}
-        >
-          <Text
-            style={{
-              color: later ? colors.accent : colors.foregroundMuted,
-              fontSize: FONT_SIZE.caption,
-              fontWeight: later ? "600" : "500",
-            }}
-          >
-            Later
-          </Text>
-        </Pressable>
-        <View style={{ flex: 1 }} />
-        <IconButton
-          icon={submitting ? "Loader" : "Plus"}
-          label={submitting ? "Adding…" : "Add"}
-          showLabel
-          tone="accent"
-          theme={theme}
-          disabled={!canAdd}
-          onPress={submit}
-        />
-      </View>
+      ) : null}
+      {/* On a phone or tablet the chat goes last: the host's composer expects its chat to end the window. */}
+      {native ? null : chat}
+      {controls}
+      {native ? chat : null}
 
       <Modal title="Task channel" open={pickerOpen} onOpenChange={setPickerOpen}>
         <Modal.Content contentContainerStyle={{ padding: 14, gap: 6 }}>
@@ -805,12 +880,21 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
   const toast = useToast();
   const queryClient = useQueryClient();
   const listPaneRef = useRef<View>(null);
-  const listKeyboard = useKeyboardOverlap(listPaneRef);
+  /** The Add a task bar ends in Paseo's chat, which makes its own room for the keyboard. */
+  const [barChatShown, setBarChatShown] = useState(false);
+  // No LayoutAnimation beside that chat: Paseo animates its composer itself.
+  const listKeyboard = useKeyboardOverlap(listPaneRef, { animate: !barChatShown });
+  const barTakesKeyboard =
+    barChatShown &&
+    Platform.OS !== "web" &&
+    !(Platform.OS === "ios" && listKeyboard > 0 && listKeyboard < IOS_COMPOSER_MIN_KEYBOARD);
+  const panePadding = barTakesKeyboard ? 0 : listKeyboard;
 
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(screenParam(params, "id"));
   const [channelFilter, setChannelFilter] = useState<string | null>(screenParam(params, "channel"));
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchFocused, setSearchFocused] = useState(false);
   const [filterModalOpen, setFilterModalOpen] = useState(false);
   const [newChannelOpen, setNewChannelOpen] = useState(false);
   const [editingChannel, setEditingChannel] = useState<Channel | null>(null);
@@ -1260,7 +1344,7 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
   const listPane = (
     <View
       ref={listPaneRef}
-      style={[styles.listPane, listKeyboard > 0 ? { paddingBottom: listKeyboard } : null]}
+      style={[styles.listPane, panePadding > 0 ? { paddingBottom: panePadding } : null]}
     >
       <View style={styles.header}>
         <Text style={styles.title}>Tasks</Text>
@@ -1333,6 +1417,8 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
             accessibilityLabel="Search task titles"
             autoFocus
             autoCorrect={false}
+            onFocus={() => setSearchFocused(true)}
+            onBlur={() => setSearchFocused(false)}
             style={styles.searchInput}
           />
           {searchQuery === "" ? null : (
@@ -1393,6 +1479,10 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
           defaultChannelSlug={viewedChannelSlug}
           tasks={data.tasks}
           selectedTaskId={selectedTaskId}
+          keyboard={barTakesKeyboard ? listKeyboard : 0}
+          // While the keyboard is the search field's, its results keep the room.
+          typingHeight={searchOpen && searchFocused ? ADD_TASK_CHAT_HEIGHT : ADD_TASK_CHAT_TYPING_HEIGHT}
+          onChatShown={setBarChatShown}
           onCreated={(created, hostingChat) => {
             refresh();
             // Selecting would mount the detail AgentChat beside this bar's chat.

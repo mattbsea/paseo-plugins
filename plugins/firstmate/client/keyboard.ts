@@ -64,3 +64,34 @@ export function useKeyboardOverlap(target: RefObject<View | null>, options?: { a
 
   return overlap;
 }
+
+/** Long enough after the keyboard has gone for Paseo to have recorded that it has. */
+const REPAINT_DELAY_MS = 400;
+
+/**
+ * 0 or 1, changing a moment after each time the keyboard has closed, for the right padding of a view
+ * holding Paseo's `AgentChat`.
+ *
+ * Paseo's iOS composer can be left drawn a keyboard's height up once the keyboard has closed, over
+ * the conversation (https://github.com/getpaseo/paseo/issues/11551). The native driver moves it, and
+ * the position Paseo's React code holds for it is painted only when the view changes size. A plugin
+ * cannot reach the composer, but changing the width of the chat around it resizes it.
+ */
+export function useRepaintAfterKeyboard(): number {
+  const [width, setWidth] = useState(0);
+
+  useEffect(() => {
+    if (Platform.OS !== "ios") return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const subscription = Keyboard.addListener("keyboardDidHide", () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => setWidth((current) => 1 - current), REPAINT_DELAY_MS);
+    });
+    return () => {
+      clearTimeout(timer);
+      subscription.remove();
+    };
+  }, []);
+
+  return width;
+}

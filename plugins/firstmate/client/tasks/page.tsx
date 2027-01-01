@@ -41,7 +41,7 @@ import { decisionLocks, decisionSignature, useDecisionLock } from "../decision-l
 import { DecisionStatus } from "../decision-status";
 import { relativeTime } from "../format";
 import { hostHasAgentChat } from "../host-chat";
-import { useKeyboardOverlap } from "../keyboard";
+import { useKeyboardOverlap, useRepaintAfterKeyboard } from "../keyboard";
 import { Markdown } from "../markdown";
 import { useModelOptions } from "../models";
 import { FONT_SIZE, lineHeightFor } from "../type-scale";
@@ -356,6 +356,7 @@ export function TaskPage({
   const pane = useRef<View>(null);
   const keyboard = useKeyboardOverlap(pane, { animate: false });
   const keyboardOpen = keyboard > 0;
+  const repaint = useRepaintAfterKeyboard();
 
   const [pageWidth, setPageWidth] = useState(0);
   const [stepsExpanded, setStepsExpanded] = useState(!compact);
@@ -1464,7 +1465,7 @@ export function TaskPage({
               </ScrollView>
             ) : null}
           </View>
-          <View style={styles.chatArea}>
+          <View style={[styles.chatArea, { paddingRight: repaint }]}>
             <AgentChat agentId={task.agentId!} testID="firstmate-task-chat" />
             {overlayDetails && overviewExpanded ? (
               <View

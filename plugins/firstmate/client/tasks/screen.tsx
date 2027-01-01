@@ -16,7 +16,8 @@ import { displaySettings } from "../../shared/settings";
 import { createTask, initTasks, setChannelArchived, type Channel, type TaskListItem } from "../../shared/tasks";
 import { hostHasAgentChat } from "../host-chat";
 import { focusComposerInside } from "../web";
-import { useKeyboardOverlap } from "../keyboard";
+import { useKeyboardOverlap, useRepaintAfterKeyboard } from "../keyboard";
+import { composerSlotHeight, useComposerMeasure } from "./composer-slot";
 import { isSendKey, type WebKeyPressEvent } from "../keys";
 import { FONT_SIZE, lineHeightFor } from "../type-scale";
 import { Banner, IconButton, Spinner, errorText } from "../ui";
@@ -424,7 +425,8 @@ function ChannelSection({
 
 /**
  * `AgentChat` fills its parent: the transcript takes the leftover and Paseo's composer sits at the
- * bottom. This height leaves that composer (its field and its own control row) fully on screen.
+ * bottom. This height leaves that composer (its field and its own control row) fully on screen, on
+ * the web and wherever the composer cannot be measured.
  */
 const ADD_TASK_CHAT_HEIGHT = 220;
 /** The height above an open keyboard: room for the composer with an attachment or several lines. */
@@ -467,11 +469,11 @@ function FocusAddTaskChat({ agentId }: { agentId: string }) {
 /**
  * Where the bar's chat sits. Paseo's native composer takes its chat to end at the bottom of the
  * window: it moves up by the whole keyboard and caps its height at the chat's height less the
- * keyboard, and keeps that cap after the keyboard closes. A 220 pt box above a padded pane left it
- * no height at all. So on a phone or tablet this slot reaches the bottom of the pane and grows by
- * the keyboard, and the chat in it keeps the height it had with the keyboard open, clipped to the
- * slot, so the cap never closes it. Only styles change with the keyboard, so the chat stays mounted
- * and keeps the focus.
+ * keyboard, and keeps that cap after the keyboard closes. So on a phone or tablet the chat is tall,
+ * at the foot of the pane, and the slot shows only the composer at its bottom: the chat of a task
+ * nothing has been said to is empty above it. Where the composer cannot be measured the slot keeps
+ * a fixed height, which grows by the keyboard. Only styles change, so the chat stays mounted and
+ * keeps the focus.
  */
 function AddTaskChatSlot({
   keyboard,
@@ -483,9 +485,15 @@ function AddTaskChatSlot({
   children: ReactNode;
 }) {
   const native = Platform.OS !== "web";
-  const height = keyboard > 0 ? keyboard + typingHeight : ADD_TASK_CHAT_HEIGHT;
+  const fixed = keyboard > 0 ? keyboard + typingHeight : ADD_TASK_CHAT_HEIGHT;
   const openHeight = useRef(0);
-  if (keyboard > 0) openHeight.current = height;
+  if (keyboard > 0) openHeight.current = fixed;
+  const chat = useRef<View>(null);
+  const composer = useComposerMeasure(chat, keyboard);
+  const repaint = useRepaintAfterKeyboard();
+  // The height the composer is capped by. It never follows the slot down.
+  const chatHeight = Math.max(fixed, openHeight.current, composer === null ? 0 : ADD_TASK_CHAT_TYPING_HEIGHT);
+  const height = composer === null ? fixed : Math.min(chatHeight, composerSlotHeight(composer, keyboard));
   return (
     <View
       testID="firstmate-add-task-chat-slot"
@@ -493,10 +501,11 @@ function AddTaskChatSlot({
       style={native ? { height, flexShrink: 1, minHeight: 0, overflow: "hidden" } : { height }}
     >
       <View
+        ref={chat}
         testID="firstmate-add-task-chat-frame"
         style={
           native
-            ? { position: "absolute", left: 0, right: 0, bottom: 0, height: Math.max(height, openHeight.current) }
+            ? { position: "absolute", left: 0, right: 0, bottom: 0, height: chatHeight, paddingRight: repaint }
             : { flex: 1 }
         }
       >

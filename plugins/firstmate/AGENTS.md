@@ -785,9 +785,17 @@ itself, with what `react-native` offers:
   and caps its height at the chat's height less the keyboard, a cap it keeps after the keyboard
   closes. So never pad below it, and never give it a box shorter than the keyboard plus the composer.
   The task page's chat is tall and unpadded. The **Add a task** chat (`AddTaskChatSlot`,
-  `client/tasks/screen.tsx`) is last in the list pane, which then does not pad; its slot grows by the
-  keyboard, and the chat in it keeps the open height, clipped, once the keyboard closes. Under 120 pt
-  (a hardware keyboard's bar) Paseo does not move, so the pane pads. Upstream
+  `client/tasks/screen.tsx`) is last in the list pane, which then does not pad, and stays tall behind a
+  slot clipped to its composer, so the empty transcript does not show. Paseo tells a plugin no height
+  for the composer, so `client/tasks/composer-slot.ts` reads it from the view tree (DOM-like refs,
+  React Native 0.82+): the chat's last text input, then out to the last view shorter than the chat,
+  polled because nothing announces a new line or attachment. If that finds nothing, the slot is 220 pt,
+  or the keyboard plus 320. Under 120 pt (a hardware keyboard's bar) Paseo does not move, so the pane
+  pads.
+  On iOS the composer can be left raised after the keyboard closes
+  (https://github.com/getpaseo/paseo/issues/11551). Paseo 0.23.0 fixes one cause; the report here
+  appears to be from a 0.23.0 app, so there is another, not yet known. Only a size change redraws it, so both task chats change width by 1 pt
+  after `keyboardDidHide` (`useRepaintAfterKeyboard`). Drop that once Paseo no longer does it. Upstream
   https://github.com/getpaseo/paseo/pull/14393 would make the composer measure the room under it; a
   chat with nothing under it is right either way.
 

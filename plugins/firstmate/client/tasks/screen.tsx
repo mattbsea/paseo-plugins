@@ -16,7 +16,7 @@ import { displaySettings } from "../../shared/settings";
 import { createTask, initTasks, setChannelArchived, type Channel, type TaskListItem } from "../../shared/tasks";
 import { hostHasAgentChat } from "../host-chat";
 import { focusComposerInside } from "../web";
-import { useKeyboardOverlap } from "../keyboard";
+import { useKeyboardOverlap, useRepaintAfterKeyboard } from "../keyboard";
 import { composerSlotHeight, useComposerMeasure } from "./composer-slot";
 import { isSendKey, type WebKeyPressEvent } from "../keys";
 import { FONT_SIZE, lineHeightFor } from "../type-scale";
@@ -490,6 +490,7 @@ function AddTaskChatSlot({
   if (keyboard > 0) openHeight.current = fixed;
   const chat = useRef<View>(null);
   const composer = useComposerMeasure(chat, keyboard);
+  const repaint = useRepaintAfterKeyboard();
   // The height the composer is capped by. It never follows the slot down.
   const chatHeight = Math.max(fixed, openHeight.current, composer === null ? 0 : ADD_TASK_CHAT_TYPING_HEIGHT);
   const height = composer === null ? fixed : Math.min(chatHeight, composerSlotHeight(composer, keyboard));
@@ -502,7 +503,11 @@ function AddTaskChatSlot({
       <View
         ref={chat}
         testID="firstmate-add-task-chat-frame"
-        style={native ? { position: "absolute", left: 0, right: 0, bottom: 0, height: chatHeight } : { flex: 1 }}
+        style={
+          native
+            ? { position: "absolute", left: 0, right: 0, bottom: 0, height: chatHeight, paddingRight: repaint }
+            : { flex: 1 }
+        }
       >
         {children}
       </View>

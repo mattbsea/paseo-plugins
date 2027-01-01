@@ -1508,6 +1508,54 @@ describe("iOS keyboard and embedded AgentChat layout", () => {
     act(() => tree.unmount());
   });
 
+  it("resizes the task chat once the keyboard has closed, so a composer left raised is drawn again", () => {
+    mockState.overview = liveOverview;
+    mockState.detail = liveDetail;
+    const hidden = () => act(() => emitKeyboard("keyboardDidHide", {}));
+    const previousOs = Platform.OS;
+    vi.useFakeTimers();
+    try {
+      for (const os of ["ios", "android"] as const) {
+        (Platform as { OS: string }).OS = os;
+        let tree!: ReturnType<typeof create>;
+        act(() => {
+          tree = create(
+            createElement(TaskPage, {
+              theme: THEME,
+              compact: true,
+              taskId: liveTask.id,
+              channels: liveOverview.channels,
+              allTasks: liveOverview.tasks,
+              pollSeconds: 5,
+              onBack() {},
+              onSelectChannel() {},
+              onSelectTask() {},
+            } as never),
+            { createNodeMock: () => WINDOW_NODE },
+          );
+        });
+        const chat = () => tree.root.find((node) => (node.type as unknown) === "AgentChat");
+        const padding = () => flattenStyle(findHostAncestor(chat(), "View").props.style).paddingRight;
+        const mounted = chat();
+        expect(padding()).toBe(0);
+
+        hidden();
+        expect(padding()).toBe(0);
+        act(() => void vi.advanceTimersByTime(400));
+        // Only iOS moves Paseo's composer with the native driver.
+        expect(padding()).toBe(os === "ios" ? 1 : 0);
+        hidden();
+        act(() => void vi.advanceTimersByTime(400));
+        expect(padding()).toBe(0);
+        expect(chat()).toBe(mounted);
+        act(() => tree.unmount());
+      }
+    } finally {
+      (Platform as { OS: string }).OS = previousOs;
+      vi.useRealTimers();
+    }
+  });
+
   it("hides live task details by default across compact and wide layouts and resets when taskId changes", () => {
     const previousOs = Platform.OS;
     const secondTask = task("t-kb-2", "garden", "Fix drawer scroll offset", {
@@ -2381,6 +2429,24 @@ describe("Add a task opens the chat", () => {
         state.input = true;
         tick();
         expect(slot(tree).height).toBe(137);
+        act(() => tree.unmount());
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("resizes the Add a task chat once the keyboard has closed", async () => {
+      vi.useFakeTimers();
+      try {
+        const tree = await open();
+        const chat = barChats(tree)[0]!;
+        expect(frame(tree).paddingRight).toBe(0);
+        act(() => {
+          for (const listener of [...(mockState.keyboardListeners.keyboardDidHide ?? [])]) listener({});
+        });
+        act(() => void vi.advanceTimersByTime(400));
+        expect(frame(tree).paddingRight).toBe(1);
+        expect(barChats(tree)[0]).toBe(chat);
         act(() => tree.unmount());
       } finally {
         vi.useRealTimers();

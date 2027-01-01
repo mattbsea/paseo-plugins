@@ -791,7 +791,11 @@ itself, with what `react-native` offers:
   React Native 0.82+): the chat's last text input, then out to the last view shorter than the chat,
   polled because nothing announces a new line or attachment. If that finds nothing, the slot is 220 pt,
   or the keyboard plus 320. Under 120 pt (a hardware keyboard's bar) Paseo does not move, so the pane
-  pads. Upstream
+  pads.
+  On iOS the composer can be left raised after the keyboard closes
+  (https://github.com/getpaseo/paseo/issues/11551). Paseo 0.23.0 fixes one cause; the report here
+  appears to be from a 0.23.0 app, so there is another, not yet known. Only a size change redraws it, so both task chats change width by 1 pt
+  after `keyboardDidHide` (`useRepaintAfterKeyboard`). Drop that once Paseo no longer does it. Upstream
   https://github.com/getpaseo/paseo/pull/14393 would make the composer measure the room under it; a
   chat with nothing under it is right either way.
 

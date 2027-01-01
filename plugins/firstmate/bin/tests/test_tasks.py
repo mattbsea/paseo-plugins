@@ -170,6 +170,32 @@ class Tasks(Case):
         self.assertFalse(again["changed"])
         self.assertEqual(self.read(os.path.join(folder, "brief.md")), "Water the beds.\n")
 
+    def test_a_task_with_no_message_is_not_shown_as_a_task(self):
+        self.fm("channel", "create", "Garden")
+        base = ["task", "create", "--title", "New task", "--await-brief", "--channel", "garden"]
+        identifier = self.fm(*base)["task"]["id"]
+        limit = ["--limit", "1", "--runtime", "-"]
+        # Being started, it takes no slot of the limit.
+        self.assertFalse(self.fm("overview", *limit, stdin="{}")["full"])
+        self.fm("task", "opened", identifier)
+        # Not in the list or the badge, whatever its agent does short of a message.
+        broken = json.dumps({identifier: {"agent": "error"}})
+        overview = self.fm("overview", "--runtime", "-", stdin=broken)
+        self.assertEqual((overview["tasks"], overview["needsUser"], overview["spareIds"]), ([], 0, [identifier]))
+        listed = self.fm("task", "list")
+        self.assertEqual((listed["tasks"], [task["id"] for task in listed["spares"]]), ([], [identifier]))
+        counts = {channel["slug"]: channel["tasks"] for channel in self.fm("channel", "list")["channels"]}
+        self.assertEqual(counts["garden"], 0)
+        # Nor does it hold its channel open, or count as a problem once the channel is archived.
+        self.fm("channel", "archive", "garden")
+        self.assertEqual(self.fm("check")["problems"], [])
+        self.fm("channel", "unarchive", "garden")
+
+        self.fm("task", "brief", identifier, "--brief-file", "-", stdin="Water the beds.")
+        after = self.fm("overview")
+        self.assertEqual(([task["id"] for task in after["tasks"]], after["spareIds"]), ([identifier], []))
+        self.refused("channel", "archive", "garden", containing="open tasks")
+
     def test_a_task_never_sent_a_message_can_be_deleted(self):
         identifier = self.fm("task", "create", "--title", "New task", "--await-brief")["task"]["id"]
         self.fm("task", "opened", identifier)

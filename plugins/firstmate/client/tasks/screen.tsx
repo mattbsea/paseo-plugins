@@ -478,6 +478,7 @@ function AddTaskBar({
   activeChannels,
   defaultChannelSlug,
   atLimit,
+  tasks,
   selectedTaskId,
   onCreated,
 }: {
@@ -487,6 +488,8 @@ function AddTaskBar({
   activeChannels: readonly Channel[];
   defaultChannelSlug: string;
   atLimit: boolean;
+  /** The tasks the list shows. A spare is not among them until it is sent its first message. */
+  tasks: readonly TaskListItem[];
   selectedTaskId: string | null;
   onCreated: (task: TaskListItem, hostingChat: boolean) => void;
 }) {
@@ -498,9 +501,14 @@ function AddTaskBar({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [starting, setStarting] = useState(false);
-  const [hostError, setHostError] = useState<string | null>(null);
-  const [composer, setComposer] = useState<{ id: string; agentId: string } | null>(null);
+  const [hostError, setHostError] = useState<{ channel: string; message: string } | null>(null);
+  const [composer, setComposer] = useState<{ id: string; agentId: string; channel: string; focus: boolean } | null>(null);
   const startPending = useRef(false);
+  /** The channel whose failed chat Add was pressed for. */
+  const retryChannel = useRef<string | null>(null);
+  /** The next chat replaces one the captain has finished with: it must not take the focus from them. */
+  const replacing = useRef(false);
+  const openedBeside = useRef<string | null>(null);
 
   useEffect(() => {
     setChannelSlug(defaultChannelSlug);
@@ -516,35 +524,65 @@ function AddTaskBar({
     selectedChannel?.name ?? (effectiveChannel === GENERAL_CHANNEL_SLUG ? "General" : effectiveChannel);
   // A queued task has no agent, so no chat to write in yet; an older host has no chat to embed.
   const writes = !hostHasAgentChat || later || atLimit;
+  // Only a chat of the channel picked is shown, so what is typed lands where the picker says.
+  const mine = composer !== null && composer.channel === effectiveChannel ? composer : null;
   // Once this task is open in the detail pane, that pane's chat is the composer. Dropping it
   // here in the same render avoids two AgentChats for one agent.
-  const hosted = composer !== null && composer.id !== selectedTaskId ? composer : null;
-  const canAdd = !submitting && !starting && (writes ? draft.trim() !== "" : hostError !== null);
+  const openBeside = mine !== null && mine.id === selectedTaskId;
+  const hosted = openBeside ? null : mine;
+  const failure = hostError !== null && hostError.channel === effectiveChannel ? hostError.message : null;
+  const canAdd = !submitting && !starting && (writes ? draft.trim() !== "" : failure !== null);
   const colors = theme.colors;
 
+  // A spare shows in the list once it has its first message: it is a task now, so ask for another.
+  const used =
+    composer !== null &&
+    tasks.some(
+      (task) =>
+        task.id === composer.id &&
+        (task.awaitingBrief !== true || task.lifecycle === "done" || task.lifecycle === "cancelled"),
+    );
   useEffect(() => {
-    if (composer && selectedTaskId === composer.id) setComposer(null);
+    if (!used) return;
+    replacing.current = true;
+    setComposer(null);
+  }, [used]);
+
+  // The detail pane may have deleted or restarted it, so ask again when it closes.
+  useEffect(() => {
+    if (composer === null) return;
+    if (selectedTaskId === composer.id) openedBeside.current = composer.id;
+    else if (openedBeside.current === composer.id) {
+      openedBeside.current = null;
+      replacing.current = true;
+      setComposer(null);
+    }
   }, [composer, selectedTaskId]);
 
-  // The resting bar is the host composer. AgentChat needs an agent, so a task that starts now
-  // is created once when this bar is shown. A second create waits until that chat is no longer hosted.
+  // The resting bar is the host composer. AgentChat needs an agent, so the bar asks for the channel's
+  // spare task. The server keeps one per channel, so asking on every mount adds nothing.
   useEffect(() => {
-    if (writes || composer !== null || hostError !== null || startPending.current) return;
+    if (writes || starting || startPending.current) return;
+    if (composer?.channel === effectiveChannel || hostError?.channel === effectiveChannel) return;
     startPending.current = true;
     setStarting(true);
     const channel = effectiveChannel;
-    void create({ channel, awaitBrief: true, brief: "", later: false, from: "screen" })
+    const retry = retryChannel.current === channel;
+    retryChannel.current = null;
+    const focus = !replacing.current;
+    replacing.current = false;
+    void create({ channel, awaitBrief: true, brief: "", later: false, from: "screen", ...(retry ? { retry } : {}) })
       .then((value) => {
         const task = createdTask(value);
         const agentId = task.agentId;
         const hostingChat = agentId !== null && task.error === null;
         if (hostingChat && agentId !== null) {
-          setComposer({ id: task.id, agentId });
+          setComposer({ id: task.id, agentId, channel, focus });
           setHostError(null);
         } else {
           const message =
             task.error !== null ? `Task created, failed to start: ${task.error}` : "The chat did not start.";
-          setHostError(message);
+          setHostError({ channel, message });
           toast.show(message, { variant: "warning" });
         }
         // Stay on Tasks. Selecting would replace this bar with the detail chat.
@@ -552,19 +590,22 @@ function AddTaskBar({
       })
       .catch((caught: unknown) => {
         const message = errorText(caught);
-        setHostError(message);
+        setHostError({ channel, message });
         toast.error(message);
       })
       .finally(() => {
         startPending.current = false;
         setStarting(false);
       });
-  }, [writes, composer, hostError, effectiveChannel, create, onCreated, toast]);
+  }, [writes, starting, composer, hostError, effectiveChannel, create, onCreated, toast]);
 
   function submit(): void {
     if (submitting || starting) return;
     if (!writes) {
-      if (hostError !== null) setHostError(null);
+      if (failure !== null) {
+        retryChannel.current = effectiveChannel;
+        setHostError(null);
+      }
       return;
     }
     const brief = draft.trim();
@@ -574,17 +615,14 @@ function AddTaskBar({
       { channel: effectiveChannel, brief, later, from: "screen" },
     )
       .then(({ task }) => {
-        // Words typed before the box was hidden are kept for the next task that needs it.
-        if (writes) setDraft("");
+        setDraft("");
         setLater(false);
-        const hostingChat = !writes && task.agentId !== null && task.error === null;
-        if (hostingChat && task.agentId !== null) setComposer({ id: task.id, agentId: task.agentId });
         if (task.error !== null) {
           toast.show(`Task created, failed to start: ${task.error}`, { variant: "warning" });
         } else if (task.lifecycle === "queued") {
           toast.show(later ? "Task queued for later." : "Task queued (limit reached).", { variant: "info" });
         }
-        onCreated(task, hostingChat);
+        onCreated(task, false);
       })
       .catch((caught: unknown) => toast.error(errorText(caught)))
       .finally(() => setSubmitting(false));
@@ -639,11 +677,15 @@ function AddTaskBar({
         // The host draws the rounded field and its + / model / status / mic / send row.
         // Channel, Later, and Add stay siblings of this slot, not children of it.
         <View testID="firstmate-add-task-chat-slot" style={{ height: ADD_TASK_CHAT_HEIGHT }}>
-          <AgentChat agentId={hosted.agentId} testID={ADD_TASK_CHAT_ID} />
-          <FocusAddTaskChat agentId={hosted.agentId} />
+          <AgentChat key={hosted.agentId} agentId={hosted.agentId} testID={ADD_TASK_CHAT_ID} />
+          {hosted.focus ? <FocusAddTaskChat agentId={hosted.agentId} /> : null}
         </View>
-      ) : hostError !== null ? (
-        <Banner theme={theme} tone="danger" text={hostError} />
+      ) : openBeside ? (
+        <Text style={{ color: colors.foregroundMuted, fontSize: FONT_SIZE.caption }}>
+          The new task’s chat is open beside this list.
+        </Text>
+      ) : failure !== null ? (
+        <Banner theme={theme} tone="danger" text={failure} />
       ) : (
         <View testID="firstmate-add-task-chat-slot" style={{ height: ADD_TASK_CHAT_HEIGHT }} />
       )}
@@ -1349,6 +1391,7 @@ export function TasksScreen({ theme, layout, params, openScreen, navigation }: P
           narrow={showSplit}
           activeChannels={grouped.activeChannels}
           defaultChannelSlug={viewedChannelSlug}
+          tasks={data.tasks}
           selectedTaskId={selectedTaskId}
           onCreated={(created, hostingChat) => {
             refresh();

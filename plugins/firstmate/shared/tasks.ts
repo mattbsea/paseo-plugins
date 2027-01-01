@@ -180,6 +180,8 @@ export const TasksOverviewSchema = z.object({
   tasksRoot: z.string(),
   channels: z.array(ChannelSchema),
   tasks: z.array(TaskListItemSchema),
+  /** Unused Add a task spares, left out of `tasks`: the sweep reads their chats for a first message. */
+  spareIds: z.array(z.string()).optional(),
   needsUser: z.number().int(),
   brokenChannels: z.array(BrokenChannelSchema),
   brokenTasks: z.array(BrokenTaskSchema),
@@ -328,8 +330,13 @@ export const createTask = defineRpc({
       brief: z.string().default(""),
       later: z.boolean().default(false),
       from: TaskCreatedFromSchema.default("screen"),
-      /** No brief yet: start the agent silent, and take the first message in its chat as the brief. */
+      /**
+       * No brief yet: start the agent silent, and take the first message in its chat as the brief.
+       * The channel keeps one such unused spare, and asking again returns it rather than a new one.
+       */
       awaitBrief: z.boolean().optional(),
+      /** With `awaitBrief`: the captain pressed Add again, so a spare that failed is started again. */
+      retry: z.boolean().optional(),
     })
     .refine((input) => (input.awaitBrief === true ? input.brief === "" && !input.later : input.brief !== ""), {
       message: "A task needs a brief, unless its first message is to be the brief and it starts now.",

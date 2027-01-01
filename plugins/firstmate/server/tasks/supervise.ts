@@ -20,7 +20,7 @@ export interface TaskSupervisorDependencies {
   overview: (
     tasksRoot: string,
     agents: readonly PaseoAgent[],
-  ) => Promise<{ tasks: TaskListItem[]; brokenTasks: BrokenTask[] }>;
+  ) => Promise<{ tasks: TaskListItem[]; brokenTasks: BrokenTask[]; spareIds?: string[] | undefined }>;
   stall: StallTracker;
   /** Records the brief of a task still waiting for its first message, if that has arrived. */
   captureBrief?: (paseo: PaseoApi, taskId: string) => Promise<unknown>;
@@ -102,14 +102,16 @@ export class TaskSupervisor {
     const tasksRoot = await this.deps.tasksRoot();
     if (!(await isRealDirectory(tasksRoot))) return;
     const agents = await this.deps.listTaskAgents(paseo);
-    const { tasks, brokenTasks } = await this.deps.overview(tasksRoot, agents);
+    const { tasks, brokenTasks, spareIds = [] } = await this.deps.overview(tasksRoot, agents);
     if (this.stopped) return;
     // Catches a message the turn hooks missed, as after a plugin restart.
-    for (const task of tasks) {
+    const waiting = tasks
       // A closed one was looked at before it closed; Reopen looks again.
-      if (task.awaitingBrief !== true || task.lifecycle === "done" || task.lifecycle === "cancelled") continue;
-      await this.deps.captureBrief?.(paseo, task.id)?.catch((error: unknown) => {
-        console.warn(`[firstmate] could not record the brief of ${task.id}:`, error);
+      .filter((task) => task.awaitingBrief === true && task.lifecycle !== "done" && task.lifecycle !== "cancelled")
+      .map((task) => task.id);
+    for (const id of [...spareIds, ...waiting]) {
+      await this.deps.captureBrief?.(paseo, id)?.catch((error: unknown) => {
+        console.warn(`[firstmate] could not record the brief of ${id}:`, error);
       });
     }
     for (const task of tasks) {

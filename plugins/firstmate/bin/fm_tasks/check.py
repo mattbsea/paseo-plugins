@@ -81,7 +81,7 @@ def _check_task(store, slug, identifier, folder, channel, problem, warn):
         problem(path, f"says channel {task['channel']}, but the folder is in {slug}")
     if task["lifecycle"] == "moving" and not moving:
         problem(path, "is marked as moving, but no move is recorded")
-    if channel and channel["archived"] and task["lifecycle"] not in records.CLOSED:
+    if channel and channel["archived"] and task["lifecycle"] not in records.CLOSED and not records.is_spare(task):
         problem(folder, "an open task in an archived channel")
     if read_text(os.path.join(folder, "brief.md")) is None:
         problem(folder, "brief.md is missing")

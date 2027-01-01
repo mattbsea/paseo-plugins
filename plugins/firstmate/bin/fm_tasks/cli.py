@@ -64,6 +64,7 @@ def _overview(store, runtime, limit=None):
         "channels": ch["channels"],
         "tasks": tk["tasks"],
         "needsUser": tk["needsUser"],
+        "spareIds": [task["id"] for task in tk["spares"]],
         "brokenChannels": ch["broken"],
         "brokenTasks": tk["broken"],
         "full": tasks._full(store, limit, runtime),

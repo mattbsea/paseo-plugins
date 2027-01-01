@@ -769,6 +769,61 @@ export async function restartTaskAgent(
   return task;
 }
 
+/** A spare's agent can be written to. A `closed` one can: that is how every agent reads after a daemon restart. */
+function isUsableSpare(spare: TaskListItem, agent: PaseoAgent | null): boolean {
+  return (
+    spare.lifecycle === "open" && spare.error === null && agent !== null && !isArchived(agent) && agent.status !== "error"
+  );
+}
+
+/**
+ * The channel's unused spare: a task opened for Add a task that has had no message. Asking again returns
+ * it, so showing the bar never adds a task. Returns null when the channel has none.
+ *
+ * One whose agent is gone, or whose start was cut short, gets a new agent under the same record. One that
+ * failed to start is returned with its error and left alone until `retry`, so that showing the bar cannot
+ * try again and again. Nothing here deletes a task. The caller holds the task lock, which is what makes
+ * two requests at once end with one spare.
+ */
+async function offerSpare(
+  paseo: PaseoApi,
+  readConfig: () => Promise<FirstmateConfig>,
+  tasksRoot: string,
+  channel: string,
+  retry: boolean,
+  hooks: LaunchHooks,
+): Promise<TaskListItem | null> {
+  const listed = await runFmTasks(tasksRoot, ["task", "list", "--channel", channel]);
+  const spares = TaskListItemSchema.array()
+    .parse(listed.spares ?? [])
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+  if (spares.length === 0) return null;
+  const { channels } = await runFmTasks(tasksRoot, ["channel", "list"]);
+  // Creating a task there is refused, and says why.
+  if ((channels as Array<{ slug: string; archived: boolean }>).some((entry) => entry.slug === channel && entry.archived)) {
+    return null;
+  }
+
+  let unusable: { spare: TaskListItem; agent: PaseoAgent | null } | null = null;
+  for (const spare of spares) {
+    // A message may have arrived that nothing has read yet: then it is a task, not a spare.
+    if (!(await captureFirstMessage(paseo, readConfig, tasksRoot, spare.id, hooks))) continue;
+    const agent = spare.agentId === null ? null : await fetchAnyAgent(paseo, spare.agentId);
+    if (isUsableSpare(spare, agent)) return spare;
+    unusable ??= { spare, agent };
+  }
+  if (unusable === null) return null;
+
+  const { spare, agent } = unusable;
+  const errored = agent !== null && !isArchived(agent) && agent.status === "error";
+  if (!retry && (spare.error !== null || errored)) {
+    return { ...spare, error: spare.error ?? truncateError(agent?.lastError ?? "The task agent stopped with an error.") };
+  }
+  if (spare.lifecycle === "open") return restartTaskAgentUnlocked(paseo, readConfig, tasksRoot, spare.id, hooks);
+  if (spare.error !== null) await runFmTasks(tasksRoot, ["task", "clear-error", spare.id]);
+  return launchStartingTaskUnlocked(paseo, readConfig, tasksRoot, spare.id, hooks);
+}
+
 export async function createTaskAndLaunch(
   paseo: PaseoApi,
   readConfig: () => Promise<FirstmateConfig>,
@@ -781,8 +836,10 @@ export async function createTaskAndLaunch(
     from: TaskCreatedFrom;
     /** The recurring watch that filed it, kept in the task's history. */
     watch?: string | undefined;
-    /** No brief yet: the first message in the task's chat will be it. */
+    /** No brief yet: the first message in the task's chat will be it. The channel's spare is reused. */
     awaitBrief?: boolean | undefined;
+    /** With `awaitBrief`: start a spare that failed again. */
+    retry?: boolean | undefined;
   },
   hooks: LaunchHooks = {},
 ): Promise<TaskListItem> {
@@ -804,6 +861,11 @@ export async function createTaskAndLaunch(
       !(await isRealDirectory(join(tasksRoot, "general")))
     ) {
       await runFmTasks(tasksRoot, ["init"]);
+    }
+
+    if (awaitBrief) {
+      const spare = await offerSpare(paseo, readConfig, tasksRoot, input.channel, input.retry === true, hooks);
+      if (spare !== null) return spare;
     }
 
     const tempBrief = join(tmpdir(), `firstmate-brief-${randomUUID()}.md`);

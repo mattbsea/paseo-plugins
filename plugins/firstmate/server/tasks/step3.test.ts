@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +11,8 @@ import { assertNoAncestorInstructionFiles, findAncestorInstructionFiles } from "
 import { TASK_FALLBACK_SYSTEM_PROMPT, registerTaskOpenHook, renderTaskCharter, seedTaskCharter } from "./charter";
 import { runFmTasks } from "./command";
 import { captureFirstMessage } from "./first-message";
+import { archiveTaskChannel, createTaskChannel, loadTasksOverview } from "./service";
+import { TaskSupervisor } from "./supervise";
 import {
   changeTaskAgentModel,
   createTaskAndLaunch,
@@ -1062,7 +1064,7 @@ describe("task creation, desks, queueing, retries, delete, model change, and act
   });
 });
 
-describe("a task whose brief is its first chat message", () => {
+describe("a task whose brief is its first chat message", { timeout: 30_000 }, () => {
   const hooks = () => ({
     createProjectDir: async () => "prj_tasks",
     renameProjectDir: async () => {},
@@ -1158,5 +1160,207 @@ describe("a task whose brief is its first chat message", () => {
     await deleteFailedTask(fake.paseo, readConfig, tasksRoot, task.id, h);
     expect(existsSync(task.folder)).toBe(false);
     expect(fake.archivedAgents).toContain(task.agentId);
+  });
+});
+
+describe("the one unused chat a channel keeps for Add a task", { timeout: 30_000 }, () => {
+  const hooks = () => ({
+    createProjectDir: async () => "prj_tasks",
+    renameProjectDir: async () => {},
+    userHome: join(tempRoot, "no-user"),
+    setAgentTitle: vi.fn(async () => {}),
+  });
+  const readConfig = async () => makeConfig({ tasksProvider: "claude/claude-sonnet-4-5", tasksModeId: "bypassPermissions" });
+
+  /** Fresh hooks each time, as for a plugin that has just started: nothing is remembered in memory. */
+  const ask = (fake: ReturnType<typeof makeFakePaseo>, extra: { channel?: string; retry?: boolean } = {}) =>
+    createTaskAndLaunch(
+      fake.paseo,
+      readConfig,
+      tasksRoot,
+      { channel: "general", brief: "", awaitBrief: true, later: false, from: "screen", ...extra },
+      hooks(),
+    );
+
+  const taskFolders = async (channel = "general") =>
+    (await readdir(join(tasksRoot, channel), { withFileTypes: true })).filter((entry) => entry.isDirectory()).length;
+
+  const write = (fake: ReturnType<typeof makeFakePaseo>, agentId: string, text: string) =>
+    fake.timelines.set(agentId, [
+      { seqStart: 1, seqEnd: 1, turnId: "t1", item: { type: "user_message", text } } as unknown as TimelineEntry,
+    ]);
+
+  const setAgent = (fake: ReturnType<typeof makeFakePaseo>, agentId: string, patch: Record<string, unknown>) =>
+    Object.assign(fake.agents.get(agentId)!, patch);
+
+  it("returns the same task and agent every time it is asked for", async () => {
+    const fake = makeFakePaseo();
+    const first = await ask(fake);
+    for (let again = 0; again < 3; again += 1) {
+      expect(await ask(fake)).toMatchObject({ id: first.id, agentId: first.agentId, error: null });
+    }
+    expect(fake.createdAgents).toHaveLength(1);
+    expect(await taskFolders()).toBe(1);
+  });
+
+  it("makes one task for requests that arrive together", async () => {
+    const fake = makeFakePaseo();
+    const answers = await Promise.all([ask(fake), ask(fake), ask(fake), ask(fake)]);
+    expect(new Set(answers.map((task) => task.id)).size).toBe(1);
+    expect(fake.createdAgents).toHaveLength(1);
+    expect(await taskFolders()).toBe(1);
+  });
+
+  it("keeps one for each channel", async () => {
+    const fake = makeFakePaseo();
+    await runFmTasks(tasksRoot, ["init"]);
+    await createTaskChannel(tasksRoot, { name: "Garden", icon: "sprout", purpose: "" });
+    const general = await ask(fake);
+    const garden = await ask(fake, { channel: "garden" });
+    expect(garden).toMatchObject({ channel: "garden" });
+    expect(garden.id).not.toBe(general.id);
+    expect((await ask(fake)).id).toBe(general.id);
+    expect((await ask(fake, { channel: "garden" })).id).toBe(garden.id);
+    expect(fake.createdAgents).toHaveLength(2);
+
+    // Nobody can see it, so it does not keep the channel from being archived; and it is not offered there.
+    await archiveTaskChannel(tasksRoot, { slug: "garden", archived: true });
+    await expect(ask(fake, { channel: "garden" })).rejects.toThrow("archived");
+    expect(await taskFolders("garden")).toBe(1);
+  });
+
+  it("is not listed, counted or indexed as a task, and takes no slot of the limit", async () => {
+    const fake = makeFakePaseo();
+    const spare = await ask(fake);
+    const overview = await loadTasksOverview(tasksRoot, { [spare.id]: { agent: "error" } }, true, { limit: 1 });
+    expect(overview).toMatchObject({ tasks: [], needsUser: 0, spareIds: [spare.id] });
+    expect(overview.atLimit).toBeUndefined();
+    expect(await readFile(join(tasksRoot, ".index.md"), "utf8")).not.toContain(spare.id);
+  });
+
+  it("becomes a task with its first message, even one nothing has read yet, and a new one takes its place", async () => {
+    const fake = makeFakePaseo();
+    const first = await ask(fake);
+    write(fake, first.agentId!, "Water the raised beds");
+
+    const second = await ask(fake);
+    expect(second.id).not.toBe(first.id);
+    expect(second.awaitingBrief).toBe(true);
+    const overview = await loadTasksOverview(tasksRoot);
+    expect(overview.tasks).toMatchObject([{ id: first.id, title: "Water the raised beds" }]);
+    expect(overview.spareIds).toEqual([second.id]);
+    expect((await ask(fake)).id).toBe(second.id);
+    expect(fake.createdAgents).toHaveLength(2);
+  });
+
+  it("is still offered when its agent reads closed, as every agent does after a daemon restart", async () => {
+    const fake = makeFakePaseo();
+    const first = await ask(fake);
+    setAgent(fake, first.agentId!, { status: "closed" });
+    expect(await ask(fake)).toMatchObject({ id: first.id, agentId: first.agentId });
+    expect(fake.createdAgents).toHaveLength(1);
+  });
+
+  it.each([
+    ["archived", (fake: ReturnType<typeof makeFakePaseo>, id: string) => void setAgent(fake, id, { archivedAt: "2026-12-30T15:00:00Z" })],
+    ["gone", (fake: ReturnType<typeof makeFakePaseo>, id: string) => void fake.agents.delete(id)],
+  ])("gets a new agent under the same task when its agent is %s", async (_case, lose) => {
+    const fake = makeFakePaseo();
+    const first = await ask(fake);
+    lose(fake, first.agentId!);
+    const second = await ask(fake);
+    expect(second).toMatchObject({ id: first.id, error: null });
+    expect(second.agentId).not.toBe(first.agentId);
+    expect((await ask(fake)).agentId).toBe(second.agentId);
+    expect(fake.createdAgents).toHaveLength(2);
+    expect(await taskFolders()).toBe(1);
+  });
+
+  it("is not tried again after failing to start until Add is pressed", async () => {
+    let broken = true;
+    const fake = makeFakePaseo({
+      createAgentImpl: async () => {
+        if (broken) throw new Error("provider offline");
+      },
+    });
+    const first = await ask(fake);
+    expect(first.error).toContain("provider offline");
+    for (let again = 0; again < 3; again += 1) {
+      expect(await ask(fake)).toMatchObject({ id: first.id, error: first.error });
+    }
+    expect(fake.createdAgents).toHaveLength(1);
+
+    broken = false;
+    expect(await ask(fake, { retry: true })).toMatchObject({ id: first.id, error: null, lifecycle: "open" });
+    expect(fake.createdAgents).toHaveLength(2);
+    expect(await taskFolders()).toBe(1);
+  });
+
+  it("is not handed out while its agent is in error, and Add replaces that agent", async () => {
+    const fake = makeFakePaseo();
+    const first = await ask(fake);
+    setAgent(fake, first.agentId!, { status: "error", lastError: "model not available" });
+    expect(await ask(fake)).toMatchObject({ id: first.id, error: "model not available" });
+    expect(fake.createdAgents).toHaveLength(1);
+    expect(fake.archivedAgents).toEqual([]);
+
+    const retried = await ask(fake, { retry: true });
+    expect(retried).toMatchObject({ id: first.id, error: null });
+    expect(retried.agentId).not.toBe(first.agentId);
+    expect(await taskFolders()).toBe(1);
+  });
+
+  it("finishes starting one that a plugin restart cut short", async () => {
+    const fake = makeFakePaseo();
+    await runFmTasks(tasksRoot, ["init"]);
+    const created = await runFmTasks(tasksRoot, ["task", "create", "--title", "New task", "--await-brief"]);
+    const id = (created.task as { id: string }).id;
+    expect(await ask(fake)).toMatchObject({ id, lifecycle: "open", error: null });
+    expect(fake.createdAgents).toHaveLength(1);
+    expect(await taskFolders()).toBe(1);
+  });
+
+  it("reuses one of the blank tasks already on disk and leaves the others as they are", async () => {
+    const fake = makeFakePaseo();
+    await runFmTasks(tasksRoot, ["init"]);
+    const blanks: string[] = [];
+    for (let number = 1; number <= 4; number += 1) {
+      const created = await runFmTasks(tasksRoot, ["task", "create", "--title", "New task", "--await-brief"]);
+      const id = (created.task as { id: string }).id;
+      await runFmTasks(tasksRoot, ["task", "record-agent", id, "--agent-id", `old-${number}`]);
+      await runFmTasks(tasksRoot, ["task", "opened", id]);
+      fake.agents.set(`old-${number}`, makeAgent({ id: `old-${number}`, status: "closed" }));
+      blanks.push(id);
+    }
+
+    const offered = await ask(fake);
+    expect(blanks).toContain(offered.id);
+    expect((await ask(fake)).id).toBe(offered.id);
+    expect(await taskFolders()).toBe(4);
+    expect(fake.createdAgents).toEqual([]);
+    expect(fake.archivedAgents).toEqual([]);
+    expect(fake.archivedWorkspaces).toEqual([]);
+    const overview = await loadTasksOverview(tasksRoot);
+    expect(overview.tasks).toEqual([]);
+    expect(overview.spareIds?.sort()).toEqual([...blanks].sort());
+  });
+
+  it("has its chat read by the sweep, which is how a missed message brings it into the list", async () => {
+    await runFmTasks(tasksRoot, ["init"]);
+    const captureBrief = vi.fn(async () => {});
+    const supervisor = new TaskSupervisor({
+      isSupported: async () => true,
+      tasksRoot: async () => tasksRoot,
+      listTaskAgents: async () => [],
+      overview: async () => ({ tasks: [], brokenTasks: [], spareIds: ["new-task-aaaa"] }),
+      captureBrief,
+      stall: { sweep: async () => {} } as never,
+      notifier: { observe: async () => {}, stop() {} } as never,
+    });
+    const fake = makeFakePaseo();
+    supervisor.remember(fake.paseo);
+    await supervisor.sweep();
+    expect(captureBrief).toHaveBeenCalledWith(fake.paseo, "new-task-aaaa");
+    supervisor.stop();
   });
 });

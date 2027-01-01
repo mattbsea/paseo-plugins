@@ -61,6 +61,7 @@ import { pluginDir } from "../data-dir";
 import { ReportCache, fetchLiveAgent, listAgents } from "../fleet";
 import { isHomeReady, readSuggestions } from "../home";
 import type { PaseoAgent, PaseoApi } from "../host-types";
+import { lastingPaseo } from "../lasting-paseo";
 import { isMidTurn } from "../mate";
 import { prWatchTaskWarning } from "../watch-files";
 import type { RecurringWatch } from "../watches";
@@ -1151,13 +1152,16 @@ export function registerTasks(
 
   const titleSummarizer = new TaskTitleSummarizer();
   const briefer = new TaskBriefer();
+  /** For what outlives the call that asked for it; see `lasting-paseo.ts`. */
+  const lasting = (paseo: PaseoApi) => lastingPaseo(server, paseo);
   const launchHooks: LaunchHooks = {
-    requestBriefing: (job) => briefer.request(job),
+    lastingPaseo: lasting,
+    requestBriefing: (job) => briefer.request({ ...job, paseo: lasting(job.paseo) }),
     collectRuntime,
     rootExists,
     markMessageLogged: (agentId: string, messageId: string) => activity.markMessageLogged(agentId, messageId),
     onTaskCreatedForTitle: (input) => {
-      titleSummarizer.enqueue({ ...input, hooks: launchHooks });
+      titleSummarizer.enqueue({ ...input, paseo: lasting(input.paseo), hooks: launchHooks });
     },
   };
 
@@ -1182,7 +1186,8 @@ export function registerTasks(
   async function drainQueue(paseo: PaseoApi): Promise<void> {
     const root = await tasksRoot();
     if (!(await rootExists(root))) return;
-    await drainTaskQueue(paseo, readConfig, root, launchHooks);
+    // Most callers do not wait for it.
+    await drainTaskQueue(lasting(paseo), readConfig, root, launchHooks);
   }
 
   const requests = new TaskRequestsProcessor({
@@ -1224,7 +1229,8 @@ export function registerTasks(
       }),
   });
 
-  const remember = (paseo: PaseoApi) => {
+  const remember = (caller: PaseoApi) => {
+    const paseo = lasting(caller);
     if (!recoveryStarted) {
       recoveryStarted = true;
       recoveryDone = (async () => {

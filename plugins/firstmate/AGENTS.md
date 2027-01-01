@@ -148,6 +148,18 @@ Two gaps, and what fills them:
 The notification watches once per prompt. A crewmate prompted by hand in its own tab is not watched
 by anyone; the heartbeat is what catches it.
 
+## A handler's Paseo handle closes when it returns
+
+Paseo (seen on 0.23.3) gives each RPC handler its own `context.paseo`, acting as the calling account, and closes it
+when the handler returns: any later call throws `Caller-scoped context.paseo cannot be used after its
+handler returned`. Hooks get the plugin's own handle, `server.paseo`, which stays open. So anything that
+runs on after the call — a handle kept for a timer, a briefing, a title, a queue drain, a move — takes
+`lastingPaseo(server, paseo)` (`server/lasting-paseo.ts`; in `server/tasks/`, `hooks.lastingPaseo`). What
+the handler awaits stays on the caller's handle. The SDK this plugin is built against does not declare
+`server.paseo`, and typechecking says nothing when a handle is kept; `server/tasks/lasting-paseo.test.ts`
+closes handler handles the way Paseo does, so put a new background path there. `nameHomeOnce` does not
+await and still uses the caller's handle, so naming the home's workspace can fail there.
+
 ## Sending without interrupting
 
 `PaseoAgentHandle.send` **interrupts a running turn by default.** For the first mate that is wrong — it
@@ -376,10 +388,9 @@ Two defences keep a watch message honest, and both are needed:
   message in full rather than hiding anything. `<paseo-system>` and `<firstmate-board>` notes are still
   recognised by their text alone.
 
-**The timer has no Paseo handle of its own.** The plugin API passes `paseo` only to RPC handlers and hooks —
-but it is one object per plugin process (`plugin-process.ts` in Paseo creates it once), so
-`server/watch-service.ts` keeps the first it sees from `firstmate.fleet.load`, the toggle RPC, or any
-agent's `agent.turn.before`/`agent.turn.after`. Until then, after a plugin start, watches run and their output waits.
+**The timer keeps a handle that outlives its call.** `server/watch-service.ts` takes one from
+`firstmate.fleet.load`, the toggle RPC, or any agent's `agent.turn.before`/`agent.turn.after`, and keeps
+`lastingPaseo` of it (below). Until then, after a plugin start, watches run and their output waits.
 
 What the card shows and the queue itself are in `$PASEO_HOME/plugin-data/firstmate/watches.json`, so a
 reload neither loses an output the script has already moved past (the PR watch's baseline has advanced)

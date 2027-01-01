@@ -748,7 +748,8 @@ export async function beginTaskMove(
   await captureFirstMessage(paseo, readConfig, tasksRoot, id, hooks);
   const journal = await startMove(tasksRoot, id, to);
   const task = await currentTask(paseo, tasksRoot, id, hooks);
-  void finishMove(paseo, readConfig, tasksRoot, journal, hooks, { notifyMate: true })
+  const background = hooks.lastingPaseo?.(paseo) ?? paseo;
+  void finishMove(background, readConfig, tasksRoot, journal, hooks, { notifyMate: true })
     .then((outcome) => {
       hooks.onSettled?.(outcome);
     })

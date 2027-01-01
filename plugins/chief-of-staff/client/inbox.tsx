@@ -6,6 +6,7 @@ import { Linking, Platform, Pressable, ScrollView, Text, TextInput, View } from 
 
 import { answerBoardItem, canonicalBoardItemJson, type VisibleBoard, type VisibleBoardItem } from "../shared/board";
 import type { SortOrder } from "../shared/settings";
+import type { WatchSummary } from "../shared/watches";
 import { errorText } from "./format";
 import {
   canReplyToItem,
@@ -33,6 +34,7 @@ import {
 import { isSendKey, type WebKeyPressEvent } from "./keys";
 import { fontSizes, lineHeightFor } from "./type-scale";
 import { IconButton, MONOSPACE, Segmented } from "./ui";
+import { WatchScriptList } from "./watches";
 import { subscribeInboxShortcuts } from "./web";
 
 const TWO_PANE_MIN_WIDTH = 640;
@@ -76,6 +78,11 @@ export function InboxView({
   defaultSort,
   onChangeSort,
   onAnswered,
+  watches,
+  watchBusyName,
+  onToggleWatch,
+  onRemoveWatch,
+  onOpenWatch,
   theme,
   compact,
   active,
@@ -86,6 +93,11 @@ export function InboxView({
   defaultSort: SortOrder;
   onChangeSort: (sort: SortOrder) => void;
   onAnswered: () => void;
+  watches: readonly WatchSummary[];
+  watchBusyName: string | null;
+  onToggleWatch: (name: string, enabled: boolean) => void;
+  onRemoveWatch: (name: string) => void;
+  onOpenWatch: (path: string) => void;
   theme: PluginTheme;
   compact: boolean;
   active: boolean;
@@ -136,6 +148,7 @@ export function InboxView({
     if (tab === "inbox") return subSection === "decide" ? partitioned.toDecide : partitioned.toRead;
     if (tab === "inProgress") return partitioned.inProgress;
     if (tab === "done") return partitioned.done;
+    if (tab === "watches") return partitioned.watches;
     return partitioned.routines;
   }, [tab, subSection, partitioned]);
 
@@ -455,7 +468,7 @@ export function InboxView({
     };
   }, [theme, compact, fonts, twoPane, paneWidth]);
 
-  if (board === null) {
+  if (board === null && watches.length === 0) {
     return (
       <View style={[styles.root, { justifyContent: "center", alignItems: "center", padding: 24 }]}>
         <Text style={styles.empty}>No Decision Inbox board yet. Launch your Chief of Staff or press Check now.</Text>
@@ -464,11 +477,13 @@ export function InboxView({
   }
 
   const inboxCount = partitioned.toDecide.length + partitioned.toRead.length;
+  const watchCount = watches.length + partitioned.watches.length;
   const topTabs: ReadonlyArray<{ id: InboxTab; label: string }> = [
     { id: "inbox", label: `Inbox (${inboxCount})` },
     { id: "inProgress", label: `In progress (${partitioned.inProgress.length})` },
     { id: "done", label: `Done (${partitioned.done.length})` },
     { id: "routines", label: `Routines (${partitioned.routines.length})` },
+    { id: "watches", label: `Watches (${watchCount})` },
   ];
 
   const priorityPills: ReadonlyArray<{ id: PriorityFilter; label: string; color: string }> = [
@@ -493,7 +508,11 @@ export function InboxView({
           : "Nothing to decide."
         : tab === "inbox" && subSection === "read"
           ? "You are caught up."
-          : "Nothing here yet.";
+          : tab === "watches"
+            ? watches.length > 0
+              ? "No notes on these watches."
+              : "No watch scripts yet."
+            : "Nothing here yet.";
 
   function renderMeta(entry: InboxEntry) {
     const item = entry.item;
@@ -635,9 +654,24 @@ export function InboxView({
       </View>
 
       <ScrollView>
-        {rows.length === 0 ? (
+        {tab === "watches" ? (
+          <WatchScriptList
+            watches={watches}
+            theme={theme}
+            now={tick}
+            busyName={watchBusyName}
+            onToggle={onToggleWatch}
+            onRemove={onRemoveWatch}
+            onOpenScript={(name) => onOpenWatch(`watches/${name}`)}
+            onOpenGuide={() => onOpenWatch("watches/README.md")}
+          />
+        ) : null}
+        {tab === "watches" && rows.length > 0 ? (
+          <Text style={[styles.sectionLabel, { paddingHorizontal: 12, paddingTop: 12 }]}>Notes</Text>
+        ) : null}
+        {rows.length === 0 && !(tab === "watches" && watches.length > 0) ? (
           <Text style={styles.empty}>{emptyMessage}</Text>
-        ) : (
+        ) : rows.length === 0 ? null : (
           rows.map((entry) => {
             const mine = sentForItem(entry.item, sentMap);
             const selected = selectedEntry?.key === entry.key;
@@ -820,7 +854,7 @@ export function InboxView({
           </View>
         )}
 
-        {entry.sourceList === "handled" || entry.sourceList === "routines" ? null : !replyable ? (
+        {entry.sourceList === "handled" || entry.sourceList === "routines" || entry.sourceList === "watches" ? null : !replyable ? (
           <Text style={styles.empty}>
             Ask your Chief of Staff to give this card a short ID (letters, numbers, underscores, or hyphens) so you can
             answer it here.

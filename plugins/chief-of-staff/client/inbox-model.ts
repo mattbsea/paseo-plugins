@@ -15,7 +15,7 @@ import type { SortOrder } from "../shared/settings";
 export type PriorityLevel = "high" | "medium" | "low";
 export type PriorityFilter = "all" | PriorityLevel;
 export type RoutineFilter = "all" | "reminders" | "recurring";
-export type InboxTab = "inbox" | "inProgress" | "done" | "routines";
+export type InboxTab = "inbox" | "inProgress" | "done" | "routines" | "watches";
 export type InboxSubSection = "decide" | "read";
 
 export interface SentRecord {
@@ -130,6 +130,7 @@ export interface PartitionedBoard {
   readonly inProgress: InboxEntry[];
   readonly done: InboxEntry[];
   readonly routines: InboxEntry[];
+  readonly watches: InboxEntry[];
 }
 
 export function partitionBoard(
@@ -139,7 +140,7 @@ export function partitionBoard(
   now: number = Date.now(),
 ): PartitionedBoard {
   if (board === null) {
-    return { toDecide: [], toRead: [], inProgress: [], done: [], routines: [] };
+    return { toDecide: [], toRead: [], inProgress: [], done: [], routines: [], watches: [] };
   }
   const openWaiting = sortWaitingItems(
     board.waiting.filter((item) => sentForItem(item, sentMap) === null),
@@ -166,6 +167,7 @@ export function partitionBoard(
       ...board.reminders.map((item, index) => makeEntry("reminders", item, index)),
       ...board.routines.map((item, index) => makeEntry("routines", item, index)),
     ],
+    watches: board.watches.map((item, index) => makeEntry("watches", item, index)),
   };
 }
 
@@ -220,12 +222,12 @@ export function matchesInboxQuery(item: VisibleBoardItem, query: string): boolea
 }
 
 export function canReplyToItem(item: VisibleBoardItem, sourceList: BoardListKey): boolean {
-  if (sourceList === "routines" || sourceList === "handled") return false;
+  if (sourceList === "routines" || sourceList === "handled" || sourceList === "watches") return false;
   return BOARD_ID_PATTERN.test(item.id ?? "");
 }
 
 export function effectiveOptions(item: VisibleBoardItem, sourceList: BoardListKey): string[] {
-  if (sourceList === "routines" || sourceList === "handled") return [];
+  if (sourceList === "routines" || sourceList === "handled" || sourceList === "watches") return [];
   if (Array.isArray(item.options)) return item.options;
   if (sourceList === "review") return ["Read"];
   return [];

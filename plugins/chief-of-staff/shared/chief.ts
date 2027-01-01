@@ -5,12 +5,14 @@ import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
 import { VisibleBoardSchema } from "./board";
+import { WatchSummarySchema } from "./watches";
 
 export const CHIEF_LABELS = {
   role: "chief-of-staff.role",
   chiefRole: "chief",
   workerRole: "worker",
   task: "chief-of-staff.task",
+  watch: "chief-of-staff.watch",
 } as const;
 
 export const ChiefConfigSchema = z.object({
@@ -18,6 +20,8 @@ export const ChiefConfigSchema = z.object({
   chiefAgentId: z.string().default(""),
   chiefProvider: z.string().default(""),
   chiefModeId: z.string().default(""),
+  /** Watch scripts the user has paused, by file name. */
+  pausedWatches: z.array(z.string()).default([]),
 });
 export type ChiefConfig = z.infer<typeof ChiefConfigSchema>;
 
@@ -45,6 +49,7 @@ export const BoardCountsSchema = z.object({
   review: z.number(),
   working: z.number(),
   routines: z.number(),
+  watches: z.number(),
   reminders: z.number(),
   handled: z.number(),
   openInbox: z.number(),
@@ -64,6 +69,8 @@ export const ChiefStateSchema = z.object({
   boardError: z.string().nullable(),
   counts: BoardCountsSchema,
   warnings: z.array(z.string()),
+  /** The watch scripts in the home. */
+  watches: z.array(WatchSummarySchema),
   pluginVersion: z.string(),
 });
 export type ChiefState = z.infer<typeof ChiefStateSchema>;
@@ -79,7 +86,8 @@ export const readConfig = defineRpc({
 
 export const writeConfig = defineRpc({
   name: "chief-of-staff.config.write",
-  input: ChiefConfigSchema.partial(),
+  // Pausing goes through its own RPC, so a settings save cannot clear it.
+  input: ChiefConfigSchema.omit({ pausedWatches: true }).partial(),
   output: z.object({
     config: ChiefConfigSchema,
     resolvedHome: z.string(),

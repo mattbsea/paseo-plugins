@@ -17,7 +17,7 @@ Read any existing `profile.md`, `delegation.md`, `board.json`, and `playbooks/` 
 
 ### 1. Confirm the private folder and single session
 
-This plugin already gave you a private home folder containing `AGENTS.md`, `profile.md`, `delegation.md`, `board.json`, `log.md`, `playbooks/`, and `tools/`.
+This plugin already gave you a private home folder containing `AGENTS.md`, `profile.md`, `delegation.md`, `board.json`, `log.md`, `playbooks/`, `watches/`, and `tools/`.
 
 Check active agents with `list_agents` so only one chief of staff runs at a time. If another chief of staff agent is already running, stop and ask which session should stay.
 
@@ -27,6 +27,8 @@ Verify `tools/SETUP.md`, `tools/references/operating.md`, `tools/skills/realign/
 
 - **Realign** (`/realign`) reviews friction and refines working rules.
 - **Offload** (`/offload`) finds one recurring task to capture as a private playbook under `playbooks/`.
+
+Also mention **watches**: a script in `watches/` can check something on a schedule with no model involved and start an agent only when there is something to handle (`watches/README.md`). Add one only if they ask.
 
 ### 3. Interview them (one question at a time)
 

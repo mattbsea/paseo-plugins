@@ -106,6 +106,7 @@ export function visibleFields(board: RawBoard): VisibleBoard {
     review: [],
     working: [],
     routines: [],
+    watches: [],
     reminders: [],
     handled: [],
   };
@@ -137,7 +138,7 @@ export function visibleFields(board: RawBoard): VisibleBoard {
 
 export function boardCounts(board: VisibleBoard | null): BoardCounts {
   if (board === null) {
-    return { waiting: 0, review: 0, working: 0, routines: 0, reminders: 0, handled: 0, openInbox: 0 };
+    return { waiting: 0, review: 0, working: 0, routines: 0, watches: 0, reminders: 0, handled: 0, openInbox: 0 };
   }
   const waiting = board.waiting.length;
   const review = board.review.length;
@@ -146,6 +147,7 @@ export function boardCounts(board: VisibleBoard | null): BoardCounts {
     review,
     working: board.working.length,
     routines: board.routines.length,
+    watches: board.watches.length,
     reminders: board.reminders.length,
     handled: board.handled.length,
     openInbox: waiting + review,

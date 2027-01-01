@@ -143,6 +143,8 @@ export async function loadChiefState(paseo: PaseoApi, config: ChiefConfig): Prom
     boardError,
     counts: boardCounts(board),
     warnings,
+    // Filled in by the caller, which holds the watch runner.
+    watches: [],
     pluginVersion,
   };
 }

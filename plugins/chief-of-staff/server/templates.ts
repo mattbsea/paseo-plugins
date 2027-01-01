@@ -16,6 +16,7 @@ export const TEMPLATES = {
   profile: "profile.md",
   delegation: "delegation.md",
   log: "log.md",
+  watchesReadme: "watches/README.md",
   charter: "tools/charter.md",
   charterNew: "tools/charter.new.md",
   setup: "tools/SETUP.md",

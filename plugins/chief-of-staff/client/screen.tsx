@@ -14,6 +14,7 @@ import {
   markChiefSeen,
   type ChiefState,
 } from "../shared/chief";
+import { removeWatch, toggleWatch } from "../shared/watches";
 import { displaySettings, type DisplaySettings, type SortOrder } from "../shared/settings";
 import { ChiefChatPane } from "./chief-chat";
 import { FilesView, type FilesRequest } from "./files";
@@ -24,6 +25,7 @@ import { LaunchPanel } from "./launch";
 import { ResizeHandle, clampShare } from "./resize-handle";
 import { fontSizes } from "./type-scale";
 import { Banner, Chip, IconButton, Segmented } from "./ui";
+import { WatchScriptList } from "./watches";
 
 export const CHIEF_SCREEN_ID = "chief-of-staff";
 export const CHIEF_STATE_QUERY_KEY = ["chief-of-staff", "state"] as const;
@@ -66,6 +68,8 @@ export function ChiefScreen({ theme, layout, navigation }: PluginScreenProps) {
   const compareCharters = useRpc(compareCharter);
   const acknowledgeCharters = useRpc(acknowledgeCharter);
   const markSeen = useRpc(markChiefSeen);
+  const toggleWatchRpc = useRpc(toggleWatch);
+  const removeWatchRpc = useRpc(removeWatch);
   const toast = useToast();
   const queryClient = useQueryClient();
   const display = useSettings(displaySettings);
@@ -80,6 +84,7 @@ export function ChiefScreen({ theme, layout, navigation }: PluginScreenProps) {
   const [enabling, setEnabling] = useState(false);
   const [charterBusy, setCharterBusy] = useState(false);
   const [filesRequest, setFilesRequest] = useState<FilesRequest | null>(null);
+  const [watchBusyName, setWatchBusyName] = useState<string | null>(null);
 
   const stateQuery = useChiefState(values.pollSeconds);
   const data = stateQuery.data ?? null;
@@ -169,6 +174,16 @@ export function ChiefScreen({ theme, layout, navigation }: PluginScreenProps) {
       })
       .catch((caught: unknown) => toast.error(errorText(caught)))
       .finally(() => setEnabling(false));
+  }
+
+  function changeWatch(name: string, action: "toggle" | "remove", enabled = true): void {
+    setWatchBusyName(name);
+    const request =
+      action === "remove" ? removeWatchRpc({ name }) : toggleWatchRpc({ name, enabled });
+    request
+      .then(() => refresh())
+      .catch((caught: unknown) => toast.error(errorText(caught)))
+      .finally(() => setWatchBusyName(null));
   }
 
   function openFile(path: string): void {
@@ -396,6 +411,14 @@ export function ChiefScreen({ theme, layout, navigation }: PluginScreenProps) {
         <ScrollView automaticallyAdjustKeyboardInsets>
           {banners.length === 0 ? null : <View style={styles.banners}>{banners}</View>}
           <LaunchPanel theme={theme} compact={compact} home={data.home} onLaunched={refresh} />
+          <WatchScriptList
+            watches={data.watches}
+            theme={theme}
+            now={Date.now()}
+            busyName={watchBusyName}
+            onToggle={(name, enabled) => changeWatch(name, "toggle", enabled)}
+            onRemove={(name) => changeWatch(name, "remove")}
+          />
         </ScrollView>
       </View>
     );
@@ -422,6 +445,11 @@ export function ChiefScreen({ theme, layout, navigation }: PluginScreenProps) {
       defaultSort={values.defaultSort}
       onChangeSort={(sort: SortOrder) => save({ defaultSort: sort })}
       onAnswered={refresh}
+      watches={data.watches}
+      watchBusyName={watchBusyName}
+      onToggleWatch={(name, enabled) => changeWatch(name, "toggle", enabled)}
+      onRemoveWatch={(name) => changeWatch(name, "remove")}
+      onOpenWatch={openFile}
       theme={theme}
       compact={compact}
       active={compact ? tab === "inbox" : rightPane === "inbox"}

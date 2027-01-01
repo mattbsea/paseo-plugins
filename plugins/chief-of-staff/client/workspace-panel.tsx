@@ -110,7 +110,7 @@ export function ChiefWorkspacePanel({
             : errorText(state.error)
           : data.chief === null
             ? "No Chief of Staff agent is running yet."
-            : `${data.counts.openInbox} open (${data.counts.waiting} to decide, ${data.counts.review} to read, ${data.counts.working} in progress).`}
+            : `${data.counts.openInbox} open (${data.counts.waiting} to decide, ${data.counts.review} to read, ${data.counts.working} in progress)${data.watches.length === 0 ? "" : `, ${data.watches.length} ${data.watches.length === 1 ? "watch" : "watches"}`}.`}
       </Text>
 
       {topWaiting.length === 0 ? null : (

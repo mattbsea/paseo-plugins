@@ -93,12 +93,21 @@ try {
   const setup = evaluateBundle(serverBundle);
   const handlers = new Map();
   const settings = [];
+  const hooks = [];
   const cleanup = setup({
     handle: (contract, handler) => handlers.set(contract.name, { contract, handler }),
     registerSettings: (def) => settings.push(def.id),
+    addHook: (name) => {
+      hooks.push(name);
+      return () => {};
+    },
   });
   check(settings.includes("display"), `server registered settings: ${settings.join(", ")}`);
-  check(handlers.size === 19, `server registered ${handlers.size} RPC handlers: ${[...handlers.keys()].join(", ")}`);
+  check(handlers.size === 21, `server registered ${handlers.size} RPC handlers: ${[...handlers.keys()].join(", ")}`);
+  check(
+    hooks.includes("agent.turn.before") && hooks.includes("agent.turn.after"),
+    `server registered turn hooks: ${hooks.join(", ")}`,
+  );
 
   // Minimal fake PaseoApi
   const sent = [];

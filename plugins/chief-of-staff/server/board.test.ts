@@ -58,6 +58,7 @@ describe("board.json validation and privacy whitelist", () => {
     expect(loaded.review).toEqual([]);
     expect(loaded.working).toEqual([]);
     expect(loaded.routines).toEqual([]);
+    expect(loaded.watches).toEqual([]);
     expect(loaded.reminders).toEqual([]);
     expect(loaded.handled).toEqual([]);
 
@@ -65,7 +66,7 @@ describe("board.json validation and privacy whitelist", () => {
     await expect(loadBoard(home)).rejects.toThrow("Expected a list in handled");
   });
 
-  it("requires string titles and unique non-empty string IDs across all 6 lists", async () => {
+  it("requires string titles and unique non-empty string IDs across all 7 lists", async () => {
     writeBoard({ waiting: [{ id: "ok" }] });
     await expect(loadBoard(home)).rejects.toThrow("Expected a title in waiting");
 
@@ -126,6 +127,7 @@ describe("board.json validation and privacy whitelist", () => {
       review: 0,
       working: 0,
       routines: 0,
+      watches: 0,
       reminders: 0,
       handled: 0,
       openInbox: 2,
@@ -180,6 +182,7 @@ describe("board answer validation and delivery", () => {
       ["working", true],
       ["reminders", true],
       ["routines", false],
+      ["watches", false],
       ["handled", false],
     ] as const) {
       writeFileSync(join(home, "board.json"), JSON.stringify({ waiting: [], [list]: [CARD] }), "utf8");

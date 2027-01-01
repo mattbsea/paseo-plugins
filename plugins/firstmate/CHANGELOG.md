@@ -19,6 +19,7 @@ read before you move.
 
 ### Fixed
 
+- **A decision's options send once.** Pressing one of the buttons on a task page or a board card shuts all of them until what is asked changes, also after leaving and coming back; a failed send opens them again, and **Choose again** does so for a reply that never changes the question. A permission request is answered once however fast it is pressed.
 - **Done closes a finished task whose repository has no clone in `repos/`.** With repository clones off, a repository the summary names was found only through a worktree that still existed, so once the worktree was archived after the merge, Done answered “there is no clone to check” for good. It is now looked up at its local path in `data/projects.md`, its task branches are checked as in a clone, and it is fetched when something looks unlanded.
 - **Tasks list shows every open task under its channel** (Paseo 0.22+). **Needs you** and **To review** stay in their sections at the top, and those same rows also appear under the channel heading, in that order ahead of working, waiting, paused, and queued. A channel whose only open task is in one of those sections no longer shows a count and an empty body. All channels, one channel, and search use the same list.
 

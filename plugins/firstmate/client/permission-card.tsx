@@ -13,7 +13,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { usePaseo } from "@getpaseo/plugin/client";
 import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/react-native";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 
 import { Markdown } from "./markdown";
@@ -153,6 +153,7 @@ function QuestionCard({ request, theme, compact, onRespond, questions }: CardPro
   const [otherTexts, setOtherTexts] = useState<OtherTexts>({});
   const [active, setActive] = useState(0);
   const [busy, setBusy] = useState(false);
+  const responded = useRef(false);
 
   const index = Math.min(active, questions.length - 1);
   const question = questions[index];
@@ -160,10 +161,16 @@ function QuestionCard({ request, theme, compact, onRespond, questions }: CardPro
   const ready = allAnswered(questions, selections, otherTexts);
 
   function respond(response: PermissionResponse): void {
+    // `busy` is a render behind: a second press before it would answer twice.
+    if (responded.current) return;
+    responded.current = true;
     setBusy(true);
     // Stays busy on success: the request leaves the list once the daemon has
     // the answer, and this card goes with it.
-    onRespond(response).catch(() => setBusy(false));
+    onRespond(response).catch(() => {
+      responded.current = false;
+      setBusy(false);
+    });
   }
 
   function submit(): void {
@@ -324,11 +331,17 @@ function actionTone(variant: string | undefined, behavior: "allow" | "deny"): To
 function RequestCard({ request, theme, compact, onRespond, onOpenLink }: CardProps) {
   const styles = useCardStyles(theme, compact);
   const [busy, setBusy] = useState(false);
+  const responded = useRef(false);
   const summary = useMemo(() => requestSummary(request), [request]);
 
   function respond(response: PermissionResponse): void {
+    if (responded.current) return;
+    responded.current = true;
     setBusy(true);
-    onRespond(response).catch(() => setBusy(false));
+    onRespond(response).catch(() => {
+      responded.current = false;
+      setBusy(false);
+    });
   }
 
   const actions =

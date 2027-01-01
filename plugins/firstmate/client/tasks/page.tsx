@@ -37,6 +37,8 @@ import {
   type TaskListItem,
   type TaskStep,
 } from "../../shared/tasks";
+import { decisionLocks, decisionSignature, useDecisionLock } from "../decision-lock";
+import { DecisionStatus } from "../decision-status";
 import { relativeTime } from "../format";
 import { hostHasAgentChat } from "../host-chat";
 import { useKeyboardOverlap } from "../keyboard";
@@ -411,6 +413,10 @@ export function TaskPage({
   const detail = detailQuery.data ?? null;
   const task = detail?.task ?? fallbackTask;
   const channel = task === null ? null : (channels.find((item) => item.slug === task.channel) ?? null);
+  // Until the detail loads this is the list's copy, which may be older: it must not pass for a changed decision.
+  const decisionKey = `task:${taskId}`;
+  const signature = task === null || task.summary === null ? null : decisionSignature(task.summary);
+  const sentDecision = useDecisionLock(decisionKey, signature, detail !== null);
   const twoColumn = !compact && pageWidth >= 660;
   const overlayDetails = compact || Platform.OS !== "web";
   const narrowChrome = compact || (pageWidth > 0 && pageWidth < 560);
@@ -878,7 +884,20 @@ export function TaskPage({
   }
 
   function handleActionPrompt(label: string, prompt: string): void {
-    runAction(sendPrompt({ id: taskId, prompt }), () => {
+    if (signature === null) return;
+    const ticket = decisionLocks.begin(decisionKey, signature, label);
+    if (ticket === null) return;
+    const delivery = sendPrompt({ id: taskId, prompt }).then(
+      (result) => {
+        ticket.sent();
+        return result;
+      },
+      (caught: unknown) => {
+        ticket.failed();
+        throw caught;
+      },
+    );
+    runAction(delivery, () => {
       refreshAll();
       toast.show(`Sent "${label}".`, { variant: "success" });
     });
@@ -953,7 +972,7 @@ export function TaskPage({
                     showLabel
                     tone={index === 0 ? "accent" : "default"}
                     theme={theme}
-                    disabled={actionBusy}
+                    disabled={actionBusy || sentDecision !== null}
                     onPress={() => handleActionPrompt(action.label, action.prompt)}
                   />
                 ))
@@ -981,6 +1000,9 @@ export function TaskPage({
               />
             ) : null}
           </View>
+          {canSendActions && sentDecision !== null ? (
+            <DecisionStatus sent={sentDecision} theme={theme} onChooseAgain={() => decisionLocks.release(decisionKey)} />
+          ) : null}
         </View>
       )
     ) : null;

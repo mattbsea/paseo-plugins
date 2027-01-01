@@ -19,8 +19,10 @@ import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/react-native"
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
 
-import { exitCrew, interruptCrew, relaunchCrew, steerCrew, type ColumnId, type FleetCard } from "../shared/fleet";
+import { exitCrew, interruptCrew, relaunchCrew, steerCrew, type CardAction, type ColumnId, type FleetCard } from "../shared/fleet";
 import { answerKey, answers as answerDrafts, cardActions, isHeld, submitAnswer, type MateAsk } from "./card-answer";
+import { decisionLocks, decisionSignature, useDecisionLock } from "./decision-lock";
+import { DecisionStatus } from "./decision-status";
 import { agentStatusLabel, agentStatusTone, columnTone, modelLabel, opensAsLeft, relativeTime } from "./format";
 import { Chip, IconButton, errorText } from "./ui";
 import { FONT_SIZE, lineHeightFor } from "./type-scale";
@@ -193,8 +195,24 @@ export function CrewCard({
     else run("Asked the first mate to relaunch it.", () => relaunch({ agentId: agent.id, note: text }));
   }
 
+  /** Every button of the call shuts on the first press, and stays shut until the call changes. */
+  function sendAction(action: CardAction): void {
+    if (toMate === null) return;
+    const ticket = decisionLocks.begin(decisionKey, signature, action.label);
+    if (ticket === null) return;
+    // Refused: another message is on its way, so nothing of this one went.
+    if (!toMate.send(action.prompt, ticket.failed, ticket.sent)) ticket.failed();
+  }
+
   const backlog = card.backlog;
   const actions = toMate === null ? [] : cardActions(card);
+  const decisionKey = `card:${card.key}`;
+  const signature = decisionSignature({
+    state: backlog?.section ?? null,
+    hold: backlog?.hold ?? null,
+    actions: cardActions(card),
+  });
+  const sentDecision = useDecisionLock(decisionKey, signature);
   const answers = toMate !== null && isHeld(card);
   const sending = toMate?.sending ?? false;
   const facts = [
@@ -240,11 +258,14 @@ export function CrewCard({
                 label={action.label}
                 showLabel
                 theme={theme}
-                disabled={sending}
-                onPress={() => toMate?.send(action.prompt)}
+                disabled={sending || sentDecision !== null}
+                onPress={() => sendAction(action)}
               />
             ))}
           </View>
+        )}
+        {actions.length === 0 || sentDecision === null ? null : (
+          <DecisionStatus sent={sentDecision} theme={theme} onChooseAgain={() => decisionLocks.release(decisionKey)} />
         )}
         {agent?.lastError === null || agent?.lastError === undefined ? null : (
           <Text style={[styles.report, { color: theme.colors.statusDanger }]} numberOfLines={expanded ? undefined : 2}>

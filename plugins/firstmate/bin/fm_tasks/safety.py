@@ -202,11 +202,53 @@ def _other_worktree(path, branch_pattern, named, seen):
     return worktree, name, branches
 
 
+def _repository_work(name, clone, mine, branch_pattern, folder_pattern):
+    """The task's worktrees and branches in one repository, `mine` being what the summary names there."""
+    worktrees, branches = [], []
+    mine = set(mine)
+    for ref in git(clone, "for-each-ref", "--format=%(refname:short)", "refs/heads").stdout.split():
+        if branch_pattern.fullmatch(ref):
+            mine.add(ref)
+    base = None
+    for branch in sorted(mine):
+        tip = repos.resolve_commit(clone, f"refs/heads/{branch}")
+        if tip is None:
+            continue
+        base = base or repos.landing_base(clone)
+        if branch == repos.default_branch(clone):
+            continue
+        branches.append({"repo": name, "branch": branch, "unlanded": repos.unlanded_commits(clone, tip, base)})
+    for entry in list_worktrees(clone)[1:]:
+        branch = entry["branch"]
+        named_here = branch in mine and branch != repos.default_branch(clone)
+        if not (
+            named_here
+            or (branch and branch_pattern.fullmatch(branch))
+            or folder_pattern.fullmatch(os.path.basename(entry["path"]))
+        ):
+            continue
+        unlanded = 0
+        if entry["head"]:
+            unlanded = repos.unlanded_commits(clone, entry["head"], repos.landing_base(clone))
+        worktrees.append(
+            {
+                "repo": name,
+                "path": entry["path"],
+                "branch": entry["branch"],
+                "unlanded": unlanded,
+                "unfinished": unfinished(entry),
+                "ignored": _ignored(entry["path"]) if is_real_dir(entry["path"]) else [],
+            }
+        )
+    return worktrees, branches
+
+
 def task_work(home, identifier, summary_repos=(), extra_paths=()):
     """
     Everything a task has: its worktrees and branches, and why each is not yet safe. Branches are
-    `task/<id>` (`-2`, …), and whatever the summary names, in the clones under repos/; `extra_paths`
-    adds worktrees the caller saw the task use, wherever their repository is.
+    `task/<id>` (`-2`, …), and whatever the summary names, in the clones under repos/; a repository
+    the summary names that has no clone there is looked for where data/projects.md says it is.
+    `extra_paths` adds worktrees the caller saw the task use, wherever their repository is.
     """
     branch_pattern = re.compile(rf"task/{re.escape(identifier)}(-\d{{1,3}})?")
     folder_pattern = re.compile(rf"{re.escape(identifier)}(-\d{{1,3}})?")
@@ -216,47 +258,26 @@ def task_work(home, identifier, summary_repos=(), extra_paths=()):
 
     clones = home.clones()
     checked_repos = {name for name, _ in clones}
-    worktrees, branches = [], []
+    worktrees, branches, unchecked = [], [], {}
     for name, clone in clones:
-        mine = set(named.get(name, ()))
-        for ref in git(clone, "for-each-ref", "--format=%(refname:short)", "refs/heads").stdout.split():
-            if branch_pattern.fullmatch(ref):
-                mine.add(ref)
-        base = None
-        for branch in sorted(mine):
-            tip = repos.resolve_commit(clone, f"refs/heads/{branch}")
-            if tip is None:
+        found = _repository_work(name, clone, named.get(name, ()), branch_pattern, folder_pattern)
+        worktrees.extend(found[0])
+        branches.extend(found[1])
+    registered = set()
+    for name in sorted(set(named) - checked_repos):
+        try:
+            path = home.local_repository(name)
+            if path is None:
                 continue
-            base = base or repos.landing_base(clone)
-            if branch == repos.default_branch(clone):
-                continue
-            branches.append(
-                {"repo": name, "branch": branch, "unlanded": repos.unlanded_commits(clone, tip, base)}
-            )
-        for entry in list_worktrees(clone)[1:]:
-            branch = entry["branch"]
-            named_here = branch in mine and branch != repos.default_branch(clone)
-            if not (
-                named_here
-                or (branch and branch_pattern.fullmatch(branch))
-                or folder_pattern.fullmatch(os.path.basename(entry["path"]))
-            ):
-                continue
-            unlanded = 0
-            if entry["head"]:
-                unlanded = repos.unlanded_commits(clone, entry["head"], repos.landing_base(clone))
-            worktrees.append(
-                {
-                    "repo": name,
-                    "path": entry["path"],
-                    "branch": entry["branch"],
-                    "unlanded": unlanded,
-                    "unfinished": unfinished(entry),
-                    "ignored": _ignored(entry["path"]) if is_real_dir(entry["path"]) else [],
-                }
-            )
+            found = _repository_work(name, path, named[name], branch_pattern, folder_pattern)
+        except FmError as error:
+            unchecked[name] = error.message
+            continue
+        registered.add(name)
+        worktrees.extend({**entry, "repoPath": path} for entry in found[0])
+        branches.extend(found[1])
     seen = {os.path.realpath(entry["path"]) for entry in worktrees}
-    counted = {(entry["repo"], entry["branch"]) for entry in branches}
+    counted = {(entry["repo"], entry["branch"]): entry for entry in branches}
     for path in extra_paths:
         found = _other_worktree(path, branch_pattern, named, seen)
         if found is None:
@@ -267,16 +288,28 @@ def task_work(home, identifier, summary_repos=(), extra_paths=()):
             seen.add(os.path.realpath(entry["path"]))
             worktrees.append(entry)
         for branch in others:
-            if (branch["repo"], branch["branch"]) not in counted:
-                counted.add((branch["repo"], branch["branch"]))
+            key = (branch["repo"], branch["branch"])
+            if key not in counted:
+                counted[key] = branch
                 branches.append(branch)
-    missing = sorted(set(named) - checked_repos)
-    return {"worktrees": worktrees, "branches": branches, "missingClones": missing}
+            elif branch["repo"] in registered:
+                # Another checkout of the same name may be ahead of the registered one.
+                counted[key]["unlanded"] = max(counted[key]["unlanded"], branch["unlanded"])
+    missing = sorted((set(named) - checked_repos - registered) | set(unchecked))
+    return {"worktrees": worktrees, "branches": branches, "missingClones": missing, "unchecked": unchecked}
 
 
 def blocking(work):
     """The lines that stop a task from being Done."""
-    lines = [f"{name}: the summary names it, but there is no clone to check" for name in work["missingClones"]]
+    lines = []
+    for name in work["missingClones"]:
+        reason = work["unchecked"].get(name)
+        lines.append(
+            f"{name}: the summary names it, but it could not be checked: {reason}"
+            if reason
+            else f"{name}: the summary names it, but there is no clone to check, "
+            "and data/projects.md gives no local repository"
+        )
     counted = {(b["repo"], b["branch"]) for b in work["branches"]}
     for entry in work["worktrees"]:
         lines.extend(f"{entry['path']}: {reason}" for reason in entry["unfinished"])

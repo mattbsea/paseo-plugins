@@ -327,3 +327,15 @@ export async function resolveTaskLaunchModel(
     options,
   };
 }
+
+/**
+ * A briefing helper runs on the first mate's model, resolved as a task's is, whatever model tasks are
+ * set to. With no first mate to copy, it runs on what the task would.
+ */
+export async function resolveBrieferModel(paseo: PaseoApi, config: FirstmateConfig): Promise<ResolvedTaskLaunch> {
+  try {
+    return await resolveTaskLaunchModel(paseo, { ...config, tasksProvider: "" });
+  } catch {
+    return resolveTaskLaunchModel(paseo, config);
+  }
+}

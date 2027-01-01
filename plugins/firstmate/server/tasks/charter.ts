@@ -13,7 +13,8 @@ import type { PluginLifecycleRegistration } from "@getpaseo/plugin/server";
 
 import { CREW_LABELS, type FirstmateConfig } from "../../shared/fleet";
 import { resolveHome, resolveTasksRoot } from "../config";
-import { TEMPLATES, fill, readTemplate, withoutNotes } from "../templates";
+import { TEMPLATES, fill, message, readTemplate, withoutNotes } from "../templates";
+import { runFmTasks } from "./command";
 
 /** One-line saved systemPrompt for when the plugin is off during a resume. */
 export const TASK_FALLBACK_SYSTEM_PROMPT =
@@ -33,6 +34,30 @@ export async function seedTaskCharter(home: string): Promise<void> {
   }
 }
 
+/**
+ * Whether the task was opened from Add a task: it waits for its brief, or has taken it from its chat.
+ * Both are in the record, so the charter reads the same on every resume.
+ */
+async function openedFromChat(tasksRoot: string, taskId: string): Promise<boolean> {
+  try {
+    const result = await runFmTasks(tasksRoot, ["task", "show", taskId, "--activity"]);
+    const task = result.task as { awaitingBrief?: unknown; activity?: Array<{ type?: unknown }> };
+    return task.awaitingBrief === true || (task.activity ?? []).some((event) => event.type === "brief");
+  } catch (error) {
+    console.warn(`[firstmate] could not tell how task ${taskId} was opened:`, error);
+    return false;
+  }
+}
+
+async function firstBriefing(): Promise<string> {
+  const briefing = await message(TEMPLATES.taskBriefing, { folder: "<folder>", request: "<request>" });
+  const format = await message(TEMPLATES.taskPreparedBrief, {
+    request: "<the captain's message, word for word>",
+    plan: "<the helper's reply>",
+  });
+  return message(TEMPLATES.taskFirstBriefing, { briefing, format });
+}
+
 export async function renderTaskCharter(input: {
   home: string;
   tasksRoot: string;
@@ -47,7 +72,9 @@ export async function renderTaskCharter(input: {
   const stripped = raw === null ? "" : withoutNotes(raw);
   const template = stripped === "" ? withoutNotes(await readTemplate(TEMPLATES.taskCharter)) : stripped;
   // Appended rather than written into the charter: a home's copy is seeded once and then left alone.
-  return fill(`${template}\n\n${withoutNotes(await readTemplate(TEMPLATES.taskFirstMessage))}`, {
+  const parts = [template, withoutNotes(await readTemplate(TEMPLATES.taskFirstMessage))];
+  if (await openedFromChat(input.tasksRoot, input.taskId)) parts.push(await firstBriefing());
+  return fill(parts.join("\n\n"), {
     id: input.taskId,
     home: input.home,
     root: dirname(input.home),

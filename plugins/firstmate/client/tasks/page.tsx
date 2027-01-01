@@ -365,7 +365,11 @@ export function TaskPage({
 
   const [pageWidth, setPageWidth] = useState(0);
   const [stepsExpanded, setStepsExpanded] = useState(!compact);
-  const [overviewExpanded, setOverviewExpanded] = useState(!compact);
+  const [overviewExpanded, setOverviewExpanded] = useState(false);
+
+  useEffect(() => {
+    setOverviewExpanded(false);
+  }, [taskId]);
 
   useEffect(() => {
     if (keyboardOpen) setOverviewExpanded(false);

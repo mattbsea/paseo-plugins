@@ -101,7 +101,8 @@ def set_archived(store, slug, archived):
                 except FmError:
                     open_tasks.append(identifier)
                     continue
-                if task["lifecycle"] not in records.CLOSED:
+                # A spare nobody has written to does not hold a channel open: the captain cannot see it.
+                if task["lifecycle"] not in records.CLOSED and not records.is_spare(task):
                     open_tasks.append(identifier)
             open_tasks.extend(_moves_into(store, slug))
             if open_tasks:
@@ -129,6 +130,13 @@ def delete(store, slug):
     return {"slug": slug, "trashed": destination}
 
 
+def _is_spare(store, slug, identifier):
+    try:
+        return records.is_spare(store.read_task(store.path(slug, identifier)))
+    except FmError:
+        return False
+
+
 def listing(store):
     channels, broken = [], []
     for slug in store.channel_slugs():
@@ -137,6 +145,6 @@ def listing(store):
         except FmError as error:
             broken.append({"slug": slug, "problem": error.message})
             continue
-        channel["tasks"] = len(store.task_dirs(slug))
+        channel["tasks"] = sum(1 for identifier in store.task_dirs(slug) if not _is_spare(store, slug, identifier))
         channels.append(channel)
     return {"channels": channels, "broken": broken}

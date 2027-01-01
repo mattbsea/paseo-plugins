@@ -322,6 +322,7 @@ export async function loadTasksOverview(
       channels: ChannelSchema.array().parse(raw.channels ?? []),
       tasks,
       needsUser: typeof raw.needsUser === "number" ? raw.needsUser : 0,
+      spareIds: (raw.spareIds ?? []) as string[],
       brokenChannels: BrokenChannelSchema.array().parse(raw.brokenChannels ?? []),
       brokenTasks: BrokenTaskSchema.array().parse(raw.brokenTasks ?? []),
       suggestions,

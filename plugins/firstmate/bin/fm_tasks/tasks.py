@@ -46,7 +46,9 @@ def instruction_files(root, user_home=None):
 
 
 def _occupied(store, runtime, excluding):
-    """Tasks counting against the limit: an agent or worker running, or one being started."""
+    """Tasks counting against the limit: an agent or worker running, or one being started.
+
+    A spare being started is not one: it has nothing to do until it is sent a message."""
     count = 0
     for slug in store.channel_slugs():
         for identifier in store.task_dirs(slug):
@@ -58,7 +60,7 @@ def _occupied(store, runtime, excluding):
                 continue
             if task["lifecycle"] in records.CLOSED:
                 continue
-            starting = task["lifecycle"] == "starting" and not task["error"]
+            starting = task["lifecycle"] == "starting" and not task["error"] and not records.is_spare(task)
             if starting or records.is_running(runtime.get(identifier, {})):
                 count += 1
     return count
@@ -380,7 +382,10 @@ def show(store, identifier, runtime=None, activity=False):
 
 
 def listing(store, channel=None, needs_user=False, runtime=None):
-    """Every task with its derived state. A task whose records are broken is listed, not hidden."""
+    """Every task with its derived state. A task whose records are broken is listed, not hidden.
+
+    A spare (`records.is_spare`) is not a task to anyone yet: it is returned apart, in `spares`, and
+    counts in neither the list nor the badge."""
     if channel is not None:
         store.read_channel(channel)
     tasks, broken = [], []
@@ -394,10 +399,12 @@ def listing(store, channel=None, needs_user=False, runtime=None):
                 tasks.append(_view(store, slug, folder, task, runtime or {}))
             except (FmError, OSError, TypeError) as error:
                 broken.append({"id": identifier, "channel": slug, "problem": str(error)})
+    spares = [task for task in tasks if records.is_spare(task)]
+    tasks = [task for task in tasks if not records.is_spare(task)]
     badge = sum(1 for task in tasks if task["state"] in _NEEDS_USER)
     tasks.sort(key=lambda t: t["updatedAt"], reverse=True)
     if needs_user:
         tasks = [t for t in tasks if t["state"] in _NEEDS_USER]
     else:
         tasks.sort(key=lambda t: _STATE_ORDER.index(t["state"]))
-    return {"tasks": tasks, "needsUser": badge, "broken": broken}
+    return {"tasks": tasks, "needsUser": badge, "broken": broken, "spares": spares}

@@ -197,6 +197,11 @@ def parse_runtime(text):
     return value
 
 
+def is_spare(task):
+    """Opened for Add a task and not yet sent a message. It is not shown as a task: see `listing`."""
+    return bool(task.get("awaitingBrief")) and task["lifecycle"] in ("starting", "open")
+
+
 def is_running(facts):
     return facts.get("agent") == "running" or facts.get("workersRunning", 0) > 0
 

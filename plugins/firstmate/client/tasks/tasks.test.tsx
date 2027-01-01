@@ -2016,44 +2016,110 @@ describe("Add a task opens the chat", () => {
     }
   });
 
-  it("drops the bar chat for that agent once the task is selected", async () => {
-    const next = task("next-task-c3d4", "general", "Next task", { agentId: "agent-next", awaitingBrief: true });
-    mockState.overview = { ...overview, tasks: [created] };
+  const barChats = (tree: ReturnType<typeof create>) =>
+    tree.root.findAll((node) => node.type === ("AgentChat" as never) && node.props.testID === "firstmate-add-task-chat");
+  const creates = () => mockState.calls.filter(([name]) => name === "firstmate.tasks.create");
+  const element = (params: Record<string, string> = {}, compact = true) =>
+    createElement(TasksScreen, {
+      theme: THEME,
+      layout: { compact, platform: compact ? "ios" : "web" },
+      params,
+      openScreen() {},
+    } as never);
+
+  it("creates nothing when the waiting task is selected, and shows its chat again afterwards", async () => {
     mockState.detail = { task: created, brief: "", steps: [], updates: [], files: [], workers: [] } as never;
-    let createdCount = 0;
-    mockState.rpc = (name) => {
-      if (name !== "firstmate.tasks.create") return {};
-      createdCount += 1;
-      return { task: createdCount === 1 ? created : next };
-    };
+    mockState.replies["firstmate.tasks.create"] = { task: created };
+    mockState.overview = overview;
     let tree!: ReturnType<typeof create>;
     await act(async () => {
-      tree = create(
-        createElement(TasksScreen, {
-          theme: THEME,
-          layout: { compact: false, platform: "web" },
-          params: {},
-          openScreen() {},
-        } as never),
-      );
+      tree = create(element({}, false));
     });
-    expect(tree.root.findAll((node) => node.type === ("AgentChat" as never) && node.props.agentId === "agent-new")).toHaveLength(1);
     await act(async () => {
-      tree.update(
-        createElement(TasksScreen, {
-          theme: THEME,
-          layout: { compact: false, platform: "web" },
-          params: { id: created.id },
-          openScreen() {},
-        } as never),
-      );
+      tree.update(element({ id: created.id }, false));
     });
-    const chats = tree.root.findAllByType("AgentChat" as never);
-    const bar = chats.find((node) => node.props.testID === "firstmate-add-task-chat");
-    const detail = chats.find((node) => node.props.testID === "firstmate-task-chat");
-    expect(bar?.props.agentId).toBe("agent-next");
-    expect(detail?.props.agentId).toBe("agent-new");
-    expect(chats.filter((node) => node.props.agentId === "agent-new")).toHaveLength(1);
+    expect(barChats(tree)).toHaveLength(0);
+    expect(tree.root.findAll((node) => node.type === ("AgentChat" as never) && node.props.agentId === "agent-new")).toHaveLength(1);
+    expect(collectText(tree.toJSON())).toContain("open beside this list");
+    expect(creates()).toHaveLength(1);
+    await act(async () => {
+      tree.update(element({}, false));
+    });
+    // Asked again, and the server answers with the same chat.
+    expect(barChats(tree).map((node) => node.props.agentId)).toEqual(["agent-new"]);
+    expect(creates()).toHaveLength(2);
+    act(() => tree.unmount());
+  });
+
+  it("asks once each time the screen is shown, and hosts the chat the server keeps", async () => {
+    mockState.replies["firstmate.tasks.create"] = { task: created };
+    for (let visit = 1; visit <= 3; visit += 1) {
+      const tree = await screen(overview);
+      expect(barChats(tree).map((node) => node.props.agentId)).toEqual(["agent-new"]);
+      expect(creates()).toHaveLength(visit);
+      act(() => tree.unmount());
+    }
+  });
+
+  it("asks for another chat once the hosted task has its first message and shows in the list", async () => {
+    const next = task("next-task-c3d4", "general", "New task", { agentId: "agent-next", awaitingBrief: true });
+    mockState.replies["firstmate.tasks.create"] = { task: created };
+    const tree = await screen(overview);
+    mockState.replies["firstmate.tasks.create"] = { task: next };
+    mockState.overview = { ...overview, tasks: [task(created.id, "general", "Water the beds", { agentId: "agent-new" })] };
+    await act(async () => {
+      tree.update(element());
+    });
+    expect(barChats(tree).map((node) => node.props.agentId)).toEqual(["agent-next"]);
+    expect(collectText(tree.toJSON())).toContain("Water the beds");
+    expect(creates()).toHaveLength(2);
+    act(() => tree.unmount());
+  });
+
+  it("hosts the chat of the channel picked, and never another channel's", async () => {
+    const garden = task("new-task-g1g1", "garden", "New task", { agentId: "agent-garden", awaitingBrief: true });
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => (release = resolve));
+    mockState.rpc = (name, input) => {
+      if (name !== "firstmate.tasks.create") return {};
+      if ((input as { channel: string }).channel === "general") return { task: created };
+      return waiting.then(() => ({ task: garden }));
+    };
+    const tree = await screen({ ...overview, channels: [channel("general", "General"), channel("garden", "Garden")] });
+    const pick = async (from: string, to: string) => {
+      act(() => button(tree, `Task channel: ${from}`)!.props.onPress());
+      const option = tree.root
+        .findByProps({ title: "Task channel" })
+        .findAll((node) => node.type === ("Pressable" as never))
+        .find((node) => JSON.stringify(node.findAllByType("Text" as never).map((text) => text.props.children)).includes(to));
+      await act(async () => option!.props.onPress());
+    };
+
+    await pick("General", "Garden");
+    // The general chat is gone before the garden's has arrived, so nothing typed lands there.
+    expect(barChats(tree)).toHaveLength(0);
+    await act(async () => release());
+    expect(barChats(tree).map((node) => node.props.agentId)).toEqual(["agent-garden"]);
+    await pick("Garden", "General");
+    expect(barChats(tree).map((node) => node.props.agentId)).toEqual(["agent-new"]);
+    expect(creates().map(([, input]) => (input as { channel: string }).channel)).toEqual(["general", "garden", "general"]);
+    act(() => tree.unmount());
+  });
+
+  it("does not try a failed chat again until Add is pressed, and says that it was", async () => {
+    mockState.replies["firstmate.tasks.create"] = { task: { ...created, error: "provider offline" } };
+    const tree = await screen(overview);
+    await act(async () => {
+      tree.update(element());
+    });
+    expect(creates()).toEqual([createPayload]);
+    expect(collectText(tree.toJSON())).toContain("provider offline");
+    mockState.replies["firstmate.tasks.create"] = { task: created };
+    await act(async () => {
+      addButton(tree).props.onPress();
+    });
+    expect(creates()[1]).toEqual(["firstmate.tasks.create", { ...createPayload[1], retry: true }]);
+    expect(barChats(tree)).toHaveLength(1);
     act(() => tree.unmount());
   });
 

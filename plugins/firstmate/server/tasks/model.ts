@@ -2,10 +2,10 @@
  * Task model and permission-mode resolution (design §9, Trial 5).
  *
  * `"Same as the first mate"` is resolved fresh at every launch (never cached).
- * When the first mate runs on Cheapskate, the task runs directly on the active
- * underlying model behind Cheapskate so worker wake-ups and heartbeats stay
- * visible in the task chat. Refuses `cheapskate/*` and refuses unsupported
- * permission modes rather than silently falling back.
+ * Cheapskate is a task provider like any other: a task inherits its fallback
+ * chain. Cheapskate binds its hidden backends' Paseo tool calls to the visible
+ * agent, so worker wake-ups and heartbeats reach the task chat. Refuses
+ * unsupported permission modes rather than silently falling back.
  */
 import { join, resolve } from "node:path";
 
@@ -92,21 +92,13 @@ export function claudeTaskProviderOptions(
   };
 }
 
-function readActiveRouteSelection(agent: PaseoAgent): string | null {
-  const metadata = (agent as { metadata?: Record<string, unknown> }).metadata;
-  if (typeof metadata !== "object" || metadata === null) return null;
-  const route = metadata["cheapskate.activeRoute"];
-  if (typeof route !== "object" || route === null) return null;
-  const selection = (route as Record<string, unknown>).selection;
-  return typeof selection === "string" && selection.trim() !== "" ? selection.trim() : null;
-}
-
 function backendRank(status: string): number {
   if (status === "running" || status === "initializing") return 0;
   if (status === "idle") return 1;
   return 2;
 }
 
+/** The hidden session behind a Cheapskate agent, read only for its permission modes. */
 async function findCheapskateBackend(paseo: PaseoApi, mateId: string): Promise<PaseoAgent | null> {
   const page = await paseo.agents.list({
     includeBackground: true,
@@ -126,36 +118,6 @@ async function findCheapskateBackend(paseo: PaseoApi, mateId: string): Promise<P
       return rank !== 0 ? rank : b.updatedAt.localeCompare(a.updatedAt);
     });
   return candidates[0] ?? null;
-}
-
-export async function resolveCheapskateUnderlying(
-  paseo: PaseoApi,
-  mate: PaseoAgent,
-): Promise<{ parsed: ParsedSelection; backend: PaseoAgent | null }> {
-  const routeSelection = readActiveRouteSelection(mate);
-  let backend: PaseoAgent | null = null;
-  try {
-    backend = await findCheapskateBackend(paseo, mate.id);
-  } catch {
-    if (routeSelection === null) {
-      throw new Error(
-        "The first mate runs on Cheapskate, and its active backend model could not be read. Choose a default model for tasks in FirstMate settings.",
-      );
-    }
-  }
-  if (routeSelection !== null) {
-    const parsed = parseProviderModel(routeSelection);
-    if (parsed.provider !== "cheapskate") {
-      return { parsed, backend };
-    }
-  }
-  if (backend !== null) {
-    const selection = backend.model ? `${backend.provider}/${backend.model}` : backend.provider;
-    return { parsed: parseProviderModel(selection), backend };
-  }
-  throw new Error(
-    "The first mate runs on Cheapskate, but no active underlying model was found. Send a message to the first mate first, or choose a default model for tasks in FirstMate settings.",
-  );
 }
 
 interface OfferedMode {
@@ -222,11 +184,7 @@ export async function validateTaskSettingsOnSave(
   let mate: PaseoAgent | null = null;
 
   if (configuredProvider !== "") {
-    const parsed = parseProviderModel(configuredProvider);
-    if (parsed.provider === "cheapskate") {
-      throw new Error('Tasks cannot run directly on Cheapskate; choose "Same as the first mate" or a real model.');
-    }
-    targetProvider = parsed.provider;
+    targetProvider = parseProviderModel(configuredProvider).provider;
   } else {
     const resolved = await resolveMate(paseo, candidate);
     mate = resolved.agent;
@@ -236,11 +194,7 @@ export async function validateTaskSettingsOnSave(
         "No first mate is aboard to validate that permission level against. Choose a default model for tasks first, or leave permission level on Same as the first mate.",
       );
     }
-    if (mate.provider === "cheapskate") {
-      targetProvider = (await resolveCheapskateUnderlying(paseo, mate)).parsed.provider;
-    } else {
-      targetProvider = mate.provider;
-    }
+    targetProvider = mate.provider;
   }
 
   if (configuredModeId === "") return;
@@ -262,7 +216,6 @@ export async function resolveTaskLaunchModel(
 ): Promise<ResolvedTaskLaunch> {
   const resolvedMate = await resolveMate(paseo, config);
   const mate = resolvedMate.agent;
-  let cheapskateBackend: PaseoAgent | null = null;
   let parsed: ParsedSelection;
 
   if (taskOverride !== undefined) {
@@ -276,23 +229,15 @@ export async function resolveTaskLaunchModel(
         'Cannot resolve "Same as the first mate" because no first mate is aboard. Launch a first mate or choose a default model for tasks in FirstMate settings.',
       );
     }
-    if (mate.provider === "cheapskate") {
-      const underlying = await resolveCheapskateUnderlying(paseo, mate);
-      parsed = underlying.parsed;
-      cheapskateBackend = underlying.backend;
-    } else {
-      const raw = mate.model ? `${mate.provider}/${mate.model}` : mate.provider;
-      parsed = parseProviderModel(raw);
-    }
+    const raw = mate.model ? `${mate.provider}/${mate.model}` : mate.provider;
+    parsed = parseProviderModel(raw);
   }
 
-  if (parsed.provider === "cheapskate") {
-    throw new Error('Tasks cannot run directly on Cheapskate; choose "Same as the first mate" or a real model.');
-  }
-
-  if (mate !== null && mate.provider === "cheapskate" && cheapskateBackend === null) {
-    cheapskateBackend = await findCheapskateBackend(paseo, mate.id).catch(() => null);
-  }
+  // A first mate on Cheapskate may report no mode of its own; its backend's is the fallback.
+  const cheapskateBackend =
+    mate !== null && mate.provider === "cheapskate"
+      ? await findCheapskateBackend(paseo, mate.id).catch(() => null)
+      : null;
 
   const modesResult = await paseo.providers.listModes(parsed.provider);
   const offeredModes = (modesResult.modes ?? []) as OfferedMode[];

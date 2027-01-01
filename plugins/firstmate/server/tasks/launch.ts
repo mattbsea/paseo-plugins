@@ -1010,9 +1010,6 @@ export async function changeTaskAgentModel(
   const collectRuntime = hooks.collectRuntime ?? (async () => ({}));
   const switcher = hooks.modelSwitcher ?? defaultSwitcher;
   const parsed = parseProviderModel(selection);
-  if (parsed.provider === "cheapskate") {
-    throw new Error('Tasks cannot run directly on Cheapskate; choose a real model.');
-  }
 
   const task = await withTaskLock(tasksRoot, async () => {
     const config = await readConfig();

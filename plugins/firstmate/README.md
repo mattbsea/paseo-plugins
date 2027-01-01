@@ -366,8 +366,10 @@ word that it has been done, and `--runtime` passes in what is running.
   into new worktrees, and lands local-only branches under a lock with a backup bundle.
 - **Tasks** (Paseo 0.22+) — **Tasks working at once** (whole number `>= 1`, default `3`), **Default model
   for tasks** ("Same as the first mate" resolves freshly at each launch; when the first mate runs on
-  Cheapskate, each task launches directly on the model behind Cheapskate at that moment with no
-  automatic fallback), **Permission level for tasks** (refused on save and at launch if unsupported),
+  Cheapskate, tasks and their workers run on Cheapskate too and keep its fallback chain. In the
+  **Always Ask** and **Accept File Edits** levels a Cheapskate task asks in its chat before using
+  Paseo tools or files outside its desk, because Claude's advance grants would rule out the chain's
+  other backends), **Permission level for tasks** (refused on save and at launch if unsupported),
   and **Tasks directory** (empty means `tasks/` beside the first mate's home; paths inside the home are
   refused so tasks never inherit its `AGENTS.md`).
 - **Crew model and mode** — what every worker runs, unless you tell the first mate otherwise for a

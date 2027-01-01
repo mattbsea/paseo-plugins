@@ -215,10 +215,6 @@ async function applyConfigPatch(patch: FirstmateConfigPatch): Promise<FirstmateC
   const home = resolveHome(next);
   resolveTasksRoot(next);
   resolveDesksRoot(next);
-  const tasksProvider = next.tasksProvider.trim();
-  if (tasksProvider !== "" && tasksProvider.split("/")[0] === "cheapskate") {
-    throw new Error('Tasks cannot run directly on Cheapskate; choose "Same as the first mate" or a real model.');
-  }
   // The board reads the home the config names, and a running first mate keeps
   // writing the one it was launched in; moving it under one would show an
   // empty backlog while the real one carried on out of sight.

@@ -285,60 +285,88 @@ describe("ancestor instruction-file checks", () => {
 });
 
 describe("model & permission resolution", () => {
-  it("resolves Cheapskate first mate from activeRoute metadata or owner backend", async () => {
+  const cheapskateModes = {
+    cheapskate: [
+      { id: "acceptEdits", label: "Accept File Edits" },
+      { id: "bypassPermissions", label: "Bypass", isUnattended: true },
+      { id: "full-access", label: "Full access" },
+    ],
+    codex: [{ id: "full-access", label: "Full Access", isUnattended: true }],
+  };
+
+  it("keeps a task on Cheapskate when the first mate runs on it", async () => {
     const mate = makeAgent({
       id: "mate-cs",
       provider: "cheapskate",
-      model: "auto",
-      currentModeId: "bypassPermissions",
+      model: "cheapskate",
+      currentModeId: "full-access",
       metadata: { "cheapskate.activeRoute": { selection: "codex/gpt-5.4" } },
     });
-    const fake = makeFakePaseo({ agents: new Map([[mate.id, mate]]) });
-    const config = makeConfig({ mateAgentId: mate.id });
+    const fake = makeFakePaseo({ agents: new Map([[mate.id, mate]]), modesByProvider: cheapskateModes });
 
-    const resolved = await resolveTaskLaunchModel(fake.paseo, config);
-    expect(resolved.provider).toBe("codex");
-    expect(resolved.model).toBe("gpt-5.4");
-    expect(resolved.modeId).toBe("full-access");
-    expect(resolved.options).toBeUndefined();
-
-    // Fallback to cheapskate.owner background backend when metadata is empty.
-    const mateNoMeta = makeAgent({
-      id: "mate-cs-2",
+    const resolved = await resolveTaskLaunchModel(fake.paseo, makeConfig({ mateAgentId: mate.id }));
+    expect(resolved).toEqual({
       provider: "cheapskate",
-      model: "auto",
-      currentModeId: null,
-      metadata: {},
+      model: "cheapskate",
+      selection: "cheapskate/cheapskate",
+      modeId: "full-access",
+      thinkingOptionId: "medium",
+      options: undefined,
     });
-    const backend = makeAgent({
-      id: "backend-1",
-      provider: "claude",
-      model: "claude-sonnet-4-5",
-      currentModeId: "acceptEdits",
-      labels: { "cheapskate.owner": mateNoMeta.id },
-    });
-    const fake2 = makeFakePaseo({
-      agents: new Map([
-        [mateNoMeta.id, mateNoMeta],
-        [backend.id, backend],
-      ]),
-    });
-    const resolved2 = await resolveTaskLaunchModel(fake2.paseo, makeConfig({ mateAgentId: mateNoMeta.id }));
-    expect(resolved2.selection).toBe("claude/claude-sonnet-4-5");
-    expect(resolved2.modeId).toBe("acceptEdits");
-    expect(resolved2.options).toEqual({
-      additionalDirectories: [tasksRoot, join(homeDir, "data")],
-      allowedTools: ["mcp__paseo__*"],
-    });
+
+    // Claude's grants would make Cheapskate skip its other backends, so none are passed.
+    const edits = await resolveTaskLaunchModel(
+      fake.paseo,
+      makeConfig({ mateAgentId: mate.id, tasksModeId: "acceptEdits" }),
+    );
+    expect(edits.options).toBeUndefined();
+
+    // Another provider can still be chosen; the unattended mode maps across.
+    const codex = await resolveTaskLaunchModel(
+      fake.paseo,
+      makeConfig({ mateAgentId: mate.id, tasksProvider: "codex/gpt-5.4" }),
+    );
+    expect(codex.modeId).toBe("full-access");
   });
 
-  it("refuses cheapskate/* directly and refuses unsupported modes on save and at launch", async () => {
+  it("reads the backend's mode when a Cheapskate first mate reports none", async () => {
+    const mate = makeAgent({ id: "mate-cs", provider: "cheapskate", model: "cheapskate", currentModeId: null });
+    const backend = makeAgent({
+      id: "backend-1",
+      currentModeId: "acceptEdits",
+      labels: { "cheapskate.owner": mate.id },
+    });
+    const fake = makeFakePaseo({
+      agents: new Map([
+        [mate.id, mate],
+        [backend.id, backend],
+      ]),
+      modesByProvider: cheapskateModes,
+    });
+
+    const resolved = await resolveTaskLaunchModel(fake.paseo, makeConfig({ mateAgentId: mate.id }));
+    expect(resolved.selection).toBe("cheapskate/cheapskate");
+    expect(resolved.modeId).toBe("acceptEdits");
+  });
+
+  it("accepts an explicit Cheapskate choice on save, as the default, and per task", async () => {
+    const mate = makeAgent({ id: "mate-1", currentModeId: "bypassPermissions" });
+    const fake = makeFakePaseo({ agents: new Map([[mate.id, mate]]), modesByProvider: cheapskateModes });
+    const config = makeConfig({ mateAgentId: mate.id, tasksProvider: "cheapskate/cheapskate" });
+
+    await expect(validateTaskSettingsOnSave(fake.paseo, config)).resolves.toBeUndefined();
+    expect((await resolveTaskLaunchModel(fake.paseo, config)).selection).toBe("cheapskate/cheapskate");
+    const override = await resolveTaskLaunchModel(fake.paseo, makeConfig({ mateAgentId: mate.id }), {
+      provider: "cheapskate",
+      model: "cheapskate",
+    });
+    expect(override).toMatchObject({ selection: "cheapskate/cheapskate", modeId: "bypassPermissions" });
+  });
+
+  it("refuses unsupported modes on save and at launch", async () => {
     const mate = makeAgent({ id: "mate-1", provider: "claude", model: "claude-sonnet-4-5", currentModeId: "bypassPermissions" });
     const fake = makeFakePaseo({ agents: new Map([[mate.id, mate]]) });
 
-    await expect(
-      validateTaskSettingsOnSave(fake.paseo, makeConfig({ mateAgentId: mate.id, tasksProvider: "cheapskate/auto" })),
-    ).rejects.toThrow(/cheapskate/i);
     await expect(
       validateTaskSettingsOnSave(fake.paseo, makeConfig({ mateAgentId: mate.id, tasksProvider: "codex/gpt-5.4", tasksModeId: "bypassPermissions" })),
     ).rejects.toThrow(/not offered/i);
@@ -466,6 +494,23 @@ describe("task charter seeding and open hook", () => {
     )) as { appendSystemPrompt: string[] };
     expect(result.appendSystemPrompt[0]).toBe("existing");
     expect(result.appendSystemPrompt[1]).toContain("demo-a1b2");
+    expect(result.appendSystemPrompt).toHaveLength(2);
+
+    // On Cheapskate the agent is also told that the backend it inspects is not itself.
+    const onCheapskate = (await openHook(
+      {
+        request: {
+          agentId: "a4",
+          provider: "cheapskate",
+          purpose: "interactive",
+          labels: { "firstmate.role": "task", "firstmate.task": "demo-a1b2" },
+          capabilities: { appendSystemPrompt: true },
+        },
+      },
+      {},
+    )) as { appendSystemPrompt: string[] };
+    expect(onCheapskate.appendSystemPrompt).toHaveLength(2);
+    expect(onCheapskate.appendSystemPrompt[1]).toContain("cheapskate.owner");
   });
 });
 
@@ -708,6 +753,18 @@ describe("task creation, desks, queueing, retries, delete, model change, and act
     );
     expect(switched).toEqual(["model:claude-haiku-4-5"]);
     expect(updated.model).toBe("claude-haiku-4-5");
+
+    const onCheapskate = await changeTaskAgentModel(
+      fake.paseo,
+      async () => makeConfig(),
+      tasksRoot,
+      task.id,
+      "cheapskate/cheapskate",
+      hooks,
+    );
+    expect(switched.at(-1)).toBe("provider:cheapskate/cheapskate");
+    expect(onCheapskate.provider).toBe("cheapskate");
+    switched.length = 0;
 
     // Switching to a provider that does not offer explicit tasksModeId is refused.
     await expect(

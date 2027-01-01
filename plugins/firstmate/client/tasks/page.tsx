@@ -176,10 +176,7 @@ function ChangeTaskModelModal({
 }) {
   const models = useModelOptions();
   const [query, setQuery] = useState("");
-  const available = useMemo(
-    () => models.options.filter((option) => !option.value.startsWith("cheapskate/")),
-    [models.options],
-  );
+  const available = models.options;
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
     if (needle === "") return available;
